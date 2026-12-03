@@ -1,9 +1,11 @@
 import { DASHBOARD_VIEWER_PATH_STORAGE_KEY } from "@/helpers/guest_session";
 import { backFromMediaDetails } from "@/helpers/navigation";
 import {
+  isSettingsDialog,
   SECTION_PAGES,
   SETTINGS_SECTIONS,
   settingsPageRoute,
+  type SettingsMenuPage,
 } from "@/helpers/settings_sections";
 import { ConnectionState } from "@/plugins/api";
 import { ProviderType, Scope } from "@/plugins/api/interfaces";
@@ -329,6 +331,15 @@ describe("AI Radio guard", () => {
   });
 });
 
+describe("Sendspin Sync page", () => {
+  it("opens under settings for who may change player settings", () => {
+    const route = resolveRoute("/settings/sendspin/sync");
+
+    expect(route.name).toBe("sendspin-sync");
+    expect(route.meta.requiresScope).toBe(Scope.CONFIG_PLAYERS_WRITE);
+  });
+});
+
 describe("audiobook artist routes", () => {
   it.each([
     ["/audiobooks/authors/deezer/author_1", "audiobookartist"],
@@ -367,7 +378,12 @@ describe("player settings routes", () => {
 
 describe("settings pages", () => {
   it.each(
-    [...SETTINGS_SECTIONS, ...SECTION_PAGES].map((page) => [page.key, page]),
+    [
+      ...SETTINGS_SECTIONS.filter(
+        (section): section is SettingsMenuPage => !isSettingsDialog(section),
+      ),
+      ...SECTION_PAGES,
+    ].map((page) => [page.key, page]),
   )("opens the %s page of the menu on a route of the router", (_key, page) => {
     if (!mocks.router) {
       throw new Error("The router module did not create a router");

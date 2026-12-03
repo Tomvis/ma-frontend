@@ -35,6 +35,7 @@ import { providerManifest } from "../fixtures/providerManifest";
 
 const {
   apiMock,
+  canTroubleshootPlayer,
   editConfigDiscardMock,
   editConfigResetMock,
   emitEvent,
@@ -64,6 +65,7 @@ const {
   emitEvent: vi.fn(),
   getPlayerSettingsMenuItems: vi.fn<typeof buildPlayerSettingsMenuItems>(),
   isPlayerBeingRemoved: vi.fn<(playerId: string) => boolean>(),
+  canTroubleshootPlayer: vi.fn<(config: PlayerConfig) => boolean>(),
   openLinkInNewTabMock: vi.fn<(url: string) => void>(),
   routerMock: {
     back: vi.fn(),
@@ -93,6 +95,8 @@ const playerDetailsStubs = {
     ],
     methods: {
       discardChanges: editConfigDiscardMock,
+      // a form without edits shows what the server stores
+      mergeStoredEntries: (stored: Record<string, ConfigEntry>) => stored,
       resetToDefaults: editConfigResetMock,
     },
     template: "<div />",
@@ -127,6 +131,7 @@ vi.mock("@/helpers/utils", async (importOriginal) => ({
 
 // the shared menus are covered where they are built
 vi.mock("@/helpers/player_settings_actions", () => ({
+  canTroubleshootPlayer,
   getPlayerSettingsMenuItems,
   isPlayerBeingRemoved,
 }));
@@ -198,6 +203,7 @@ describe("EditPlayer", () => {
       { label: "settings.delete" },
     ]);
     isPlayerBeingRemoved.mockReturnValue(false);
+    canTroubleshootPlayer.mockReturnValue(true);
   });
 
   it("hands the player to the header", async () => {
@@ -340,6 +346,31 @@ describe("EditPlayer", () => {
       kind: "player",
       playerId: "player-1",
     });
+  });
+
+  it("starts the troubleshooter of the player from the header", async () => {
+    const wrapper = await mountPlayerPage();
+
+    expect(header(wrapper).props("canTroubleshoot")).toBe(true);
+    header(wrapper).vm.$emit("troubleshoot");
+
+    expect(emitEvent).toHaveBeenCalledWith("setupFlowDialog", {
+      kind: "troubleshoot",
+      playerId: "player-1",
+    });
+  });
+
+  it("offers no troubleshooter for a player that can not play", async () => {
+    canTroubleshootPlayer.mockReturnValue(false);
+
+    const wrapper = await mountPlayerPage();
+
+    expect(header(wrapper).props("canTroubleshoot")).toBe(false);
+    header(wrapper).vm.$emit("troubleshoot");
+    expect(emitEvent).not.toHaveBeenCalledWith(
+      "setupFlowDialog",
+      expect.anything(),
+    );
   });
 
   it("hides setup actions while the player is disabled", async () => {
@@ -627,7 +658,7 @@ describe("EditPlayer", () => {
   });
 
   it("keeps pending edits while the provider list refreshes the config", async () => {
-    const wrapper = await mountPlayerPage();
+    const wrapper = await mountPlayerPage({ realForm: true });
     const editConfig = wrapper.findComponent({ name: "EditConfig" });
     const editedEntry = editConfig
       .props("configEntries")
@@ -646,6 +677,29 @@ describe("EditPlayer", () => {
         .props("configEntries")
         .find((entry: ConfigEntry) => entry.key === "volume_normalization")
         .value,
+    ).toBe(false);
+  });
+
+  it("shows a setting the server stored while the page is open", async () => {
+    const wrapper = await mountPlayerPage({ realForm: true });
+    const stored = playerConfig();
+    stored.values.volume_normalization.value = false;
+    apiMock.getPlayerConfig.mockResolvedValueOnce(stored);
+
+    playerConfigUpdated("player-1");
+    await flushPromises();
+
+    expect(
+      wrapper
+        .findComponent({ name: "EditConfig" })
+        .props("configEntries")
+        .find((entry: ConfigEntry) => entry.key === "volume_normalization")
+        .value,
+    ).toBe(false);
+    expect(
+      wrapper
+        .findComponent({ name: "SettingsSaveBar" })
+        .props("unsavedChanges"),
     ).toBe(false);
   });
 
