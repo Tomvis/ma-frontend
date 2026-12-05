@@ -31,12 +31,17 @@
             }}
           </p>
         </div>
-        <StatisticsUserSelect
-          v-if="canSelectUsers"
-          v-model="users"
-          :users="allUsers"
-        />
-        <StatisticsPeriodSelect v-model="period" />
+        <!-- the filters wrap as one group on desktop; on a phone each wraps on its own -->
+        <div
+          class="flex flex-wrap items-center justify-end gap-3 max-md:contents md:ml-auto"
+        >
+          <StatisticsUserSelect
+            v-if="canSelectUsers"
+            v-model="users"
+            :users="allUsers"
+          />
+          <StatisticsPeriodSelect v-model="period" />
+        </div>
       </header>
 
       <StatisticsHeroCard
@@ -50,7 +55,7 @@
 
       <!-- two by two until all four fit in a row, so none sits alone -->
       <div
-        class="grid grid-cols-1 gap-4 sm:grid-cols-2 min-[1600px]:grid-cols-4"
+        class="grid grid-cols-1 gap-4 sm:grid-cols-2 min-[100rem]:grid-cols-4"
       >
         <StatisticsTopArtistCard
           :top-artists="data.topArtists"

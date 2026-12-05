@@ -1,6 +1,6 @@
-import MultipleChoiceGrid from "@/components/music-quiz/answer-types/multiple-choice/MultipleChoiceGrid.vue";
 import MultipleChoiceHostAnswer from "@/components/music-quiz/answer-types/multiple-choice/MultipleChoiceHostAnswer.vue";
 import MultipleChoicePlayerAnswer from "@/components/music-quiz/answer-types/multiple-choice/MultipleChoicePlayerAnswer.vue";
+import MultipleChoicePlayerGrid from "@/components/music-quiz/answer-types/multiple-choice/MultipleChoicePlayerGrid.vue";
 import MultipleChoicePresentAnswer from "@/components/music-quiz/answer-types/multiple-choice/MultipleChoicePresentAnswer.vue";
 import MultipleChoiceProgress from "@/components/music-quiz/answer-types/multiple-choice/MultipleChoiceProgress.vue";
 import type {
@@ -66,7 +66,7 @@ describe("multiple-choice adapters", () => {
       },
     });
 
-    wrapper.getComponent(MultipleChoiceGrid).vm.$emit("select", "two");
+    wrapper.getComponent(MultipleChoicePlayerGrid).vm.$emit("select", "two");
 
     expect(wrapper.emitted("submit")).toEqual([
       [
@@ -79,30 +79,151 @@ describe("multiple-choice adapters", () => {
     wrapper.unmount();
   });
 
-  it("restores the server-selected answer and locks the grid", () => {
-    const state = {
-      ...playerState,
-      you: {
-        ...playerState.you,
-        answer: {
-          suggestion_id: "two",
-          answered_at: 10,
+  it.each([
+    {
+      name: "others are still answering",
+      otherAnswered: false,
+      status: "providers.music_quiz.locked_in_waiting",
+    },
+    {
+      name: "everyone has answered",
+      otherAnswered: true,
+      status: "providers.music_quiz.locked_in_everyone",
+    },
+  ])(
+    "restores the server-selected answer and locks the grid when $name",
+    ({ otherAnswered, status }) => {
+      const state = {
+        ...playerState,
+        players: [
+          { ...playerState.players[0], answered: true },
+          {
+            name: "Other",
+            score: 0,
+            ready: false,
+            answered: otherAnswered,
+            active_from_round: 0,
+          },
+        ],
+        you: {
+          ...playerState.you,
+          answer: {
+            suggestion_id: "two",
+            answered_at: 10,
+          },
         },
-      },
-    } satisfies MusicQuizGuessTheSongPersonalizedState;
+      } satisfies MusicQuizGuessTheSongPersonalizedState;
 
+      const wrapper = shallowMount(MultipleChoicePlayerAnswer, {
+        props: {
+          state,
+          currentRound,
+          busy: false,
+        },
+      });
+      const grid = wrapper.getComponent(MultipleChoicePlayerGrid);
+
+      expect(grid.props("disabled")).toBe(true);
+      expect(grid.props("selectedSuggestionId")).toBe("two");
+      expect(wrapper.get('[role="status"]').text()).toBe(status);
+      wrapper.unmount();
+    },
+  );
+
+  it("shows no locked-in line before the player answers", () => {
     const wrapper = shallowMount(MultipleChoicePlayerAnswer, {
       props: {
-        state,
+        state: playerState,
         currentRound,
         busy: false,
       },
     });
-    const grid = wrapper.getComponent(MultipleChoiceGrid);
 
-    expect(grid.props("disabled")).toBe(true);
-    expect(grid.props("selectedSuggestionId")).toBe("two");
-    expect(wrapper.text()).toContain("providers.music_quiz.answered");
+    expect(
+      wrapper.getComponent(MultipleChoicePlayerGrid).props("disabled"),
+    ).toBe(false);
+    expect(wrapper.find('[role="status"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it.each(["answering", "reveal"] as const)(
+    "gives a player who joined mid-round nothing to answer in the %s phase",
+    (phase) => {
+      const state = {
+        ...playerState,
+        phase,
+        you: { ...playerState.you, active_from_round: 2 },
+      } satisfies MusicQuizGuessTheSongPersonalizedState;
+
+      const wrapper = shallowMount(MultipleChoicePlayerAnswer, {
+        props: {
+          state,
+          currentRound,
+          busy: false,
+        },
+      });
+
+      expect(wrapper.findComponent(MultipleChoicePlayerGrid).exists()).toBe(
+        false,
+      );
+      expect(wrapper.text()).toContain("providers.music_quiz.waiting_for_next");
+      expect(wrapper.text()).not.toContain(
+        "providers.music_quiz.no_answer_submitted",
+      );
+      expect(wrapper.findComponent(MultipleChoiceProgress).exists()).toBe(
+        phase === "answering",
+      );
+      wrapper.unmount();
+    },
+  );
+
+  it("letters the player's answers and emits the clicked answer's id", async () => {
+    const wrapper = mount(MultipleChoicePlayerGrid, {
+      props: {
+        suggestions: [
+          ...currentRound.suggestions,
+          { suggestion_id: "three", label: "Three" },
+        ],
+        disabled: false,
+        selectedSuggestionId: null,
+      },
+    });
+    const buttons = wrapper.findAll("button");
+
+    expect(buttons.map((button) => button.text())).toEqual([
+      "AOne",
+      "BTwo",
+      "CThree",
+    ]);
+    expect(buttons.map((button) => button.attributes("aria-pressed"))).toEqual([
+      "false",
+      "false",
+      "false",
+    ]);
+
+    await buttons[1].trigger("click");
+
+    expect(wrapper.emitted("select")).toEqual([["two"]]);
+    wrapper.unmount();
+  });
+
+  it("marks the player's pick and disables the answers", () => {
+    const wrapper = mount(MultipleChoicePlayerGrid, {
+      props: {
+        suggestions: currentRound.suggestions,
+        disabled: true,
+        selectedSuggestionId: "two",
+      },
+    });
+    const buttons = wrapper.findAll("button");
+
+    expect(buttons.map((button) => button.attributes("aria-pressed"))).toEqual([
+      "false",
+      "true",
+    ]);
+    expect(buttons.every((button) => button.element.disabled)).toBe(true);
+    expect(buttons[0].find("svg").exists()).toBe(false);
+    expect(buttons[1].find("svg").exists()).toBe(true);
     wrapper.unmount();
   });
 

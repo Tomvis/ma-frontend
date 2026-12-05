@@ -105,8 +105,9 @@
           </div>
           <!-- other rows: blue play overlays the art on hover -->
           <div v-else class="listitem-thumb-area">
+            <!-- clips the hover blur to the artwork -->
             <div
-              class="media-thumb listitem-media-thumb"
+              class="media-thumb listitem-media-thumb overflow-hidden rounded"
               :class="{ 'is-playable': showPlay }"
               @click="onPlayAreaClick"
             >
@@ -309,7 +310,7 @@
           item.media_type != MediaType.COLLECTION &&
           !$vuetify.display.mobile
         "
-        class="favorite-button-wrapper"
+        class="favorite-button-wrapper flex items-center"
       >
         <FavouriteButton :item="item" />
       </div>

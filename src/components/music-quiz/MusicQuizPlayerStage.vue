@@ -5,17 +5,21 @@
   />
 
   <section v-else-if="state.phase === 'lobby'" class="flex flex-col gap-3">
-    <MusicQuizAutoStartStatus
-      v-if="state.auto_start_at != null"
-      :state="state"
-      class="text-muted-foreground text-center"
-    />
-    <p v-else class="text-muted-foreground text-center">
-      {{ $t("providers.music_quiz.waiting_for_start") }}
-    </p>
+    <MusicQuizYoureIn>
+      <MusicQuizAutoStartStatus
+        v-if="state.auto_start_at != null"
+        :state="state"
+      />
+      <template v-else>
+        {{ $t("providers.music_quiz.waiting_for_start") }}
+      </template>
+    </MusicQuizYoureIn>
+    <!-- Before the game nobody has a rank or a score yet. -->
     <MusicQuizLeaderboard
       :rows="leaderboardRows"
       :current-player-name="state.you.name"
+      :title="$t('providers.music_quiz.players')"
+      hide-scores
     />
   </section>
 
@@ -28,10 +32,9 @@
   >
     <div
       v-if="state.phase === 'answering'"
-      class="bg-background sticky top-0 z-10 flex flex-col items-center pb-2"
+      class="bg-background sticky top-0 z-10 flex flex-col items-center pt-1 pb-2"
     >
-      <MusicQuizCountdown
-        :size="120"
+      <MusicQuizTimerBar
         :fraction="remainingFraction"
         :label="remainingLabel || '…'"
       />
@@ -75,12 +78,13 @@
 
 <script setup lang="ts">
 import MusicQuizAutoStartStatus from "@/components/music-quiz/MusicQuizAutoStartStatus.vue";
-import MusicQuizCountdown from "@/components/music-quiz/MusicQuizCountdown.vue";
 import MusicQuizLeaderboard, {
   type MusicQuizLeaderboardRow,
 } from "@/components/music-quiz/MusicQuizLeaderboard.vue";
 import MusicQuizPodium from "@/components/music-quiz/MusicQuizPodium.vue";
 import MusicQuizPreparingState from "@/components/music-quiz/MusicQuizPreparingState.vue";
+import MusicQuizTimerBar from "@/components/music-quiz/MusicQuizTimerBar.vue";
+import MusicQuizYoureIn from "@/components/music-quiz/MusicQuizYoureIn.vue";
 import type {
   MusicQuizAnswerSubmission,
   MusicQuizCurrentRound,

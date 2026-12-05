@@ -144,11 +144,12 @@ const kind = computed(() =>
 const hasControl = computed(() => !CONTROLLESS_KINDS.has(kind.value));
 
 // a field that writes its label out has the Advanced tag beside that label,
-// which leaves the width of the row to the control; any other field has it
-// beside the control
+// which leaves the width of the row to the control, and an action has it right
+// after its button; any other field has it beside the control
 const advancedInLabel = computed(
   () =>
-    !!props.confEntry.advanced && showsLabelText(props.confEntry, kind.value),
+    !!props.confEntry.advanced &&
+    (showsLabelText(props.confEntry, kind.value) || kind.value === "action"),
 );
 const advancedInAside = computed(
   () => !!props.confEntry.advanced && !advancedInLabel.value,
@@ -164,6 +165,7 @@ const asideOffset = computed(() => {
     case "number":
     case "string_list":
     case "text_area":
+    case "icon":
       // level with where the control ends, whatever number of lines the label
       // above it takes: the control ends the field, but for the padding of the
       // field and, once its value is invalid, the line that says why
@@ -174,8 +176,9 @@ const asideOffset = computed(() => {
       // the button's own margin plus half of what it is taller than the help button
       return "mt-2";
     case "slider":
-      // the slider is under its label on a phone and beside it on a wider screen
-      return "self-end min-[601px]:self-center";
+      // level with the slider row under the label, which has the padding of a
+      // labelled field on a wider screen
+      return "self-end md:mb-[0.25rem]";
     default:
       return "mt-0";
   }

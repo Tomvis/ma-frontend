@@ -22,16 +22,18 @@
       />
     </div>
 
-    <Button
-      v-else-if="kind === 'action'"
-      type="button"
-      :variant="confEntry.destructive ? 'destructive' : 'outline'"
-      class="my-2 h-auto min-h-9 max-w-full py-1.5 whitespace-normal"
-      :disabled="isFieldDisabled"
-      @click="onAction"
-    >
-      {{ displayActionLabel }}
-    </Button>
+    <div v-else-if="kind === 'action'" class="flex items-center gap-1.5">
+      <Button
+        type="button"
+        :variant="confEntry.destructive ? 'destructive' : 'outline'"
+        class="my-2 h-auto min-h-9 max-w-full min-w-0 shrink py-1.5 whitespace-normal"
+        :disabled="isFieldDisabled"
+        @click="onAction"
+      >
+        {{ displayActionLabel }}
+      </Button>
+      <AdvancedTag />
+    </div>
 
     <!-- Home Assistant entity picker for a single player control -->
     <HassControlPickerField
@@ -156,14 +158,14 @@
       @blur="validation.touch"
     />
 
-    <IconPicker
+    <IconField
       v-else-if="kind === 'icon'"
-      :model-value="confEntry.value as string"
+      :label="displayLabel"
+      :value="confEntry.value"
       :placeholder="confEntry.default_value?.toString()"
       :disabled="isFieldDisabled"
-      :label="displayLabel"
-      @update:model-value="onUpdateValue($event)"
-      @click:clear="onClear"
+      @update:value="onUpdateValue($event)"
+      @clear="onClear"
     />
 
     <StringListField
@@ -209,7 +211,6 @@
 </template>
 
 <script setup lang="ts">
-import IconPicker from "@/components/IconPicker.vue";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Separator } from "@/components/ui/separator";
@@ -237,6 +238,7 @@ import AlertField from "./fields/AlertField.vue";
 import FolderPickerField from "./fields/FolderPickerField.vue";
 import HassControlPickerField from "./fields/HassControlPickerField.vue";
 import HassControlsField from "./fields/HassControlsField.vue";
+import IconField from "./fields/IconField.vue";
 import LabelField from "./fields/LabelField.vue";
 import PairingCodeField from "./fields/PairingCodeField.vue";
 import RadioGroupField from "./fields/RadioGroupField.vue";
