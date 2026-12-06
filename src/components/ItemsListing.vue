@@ -1683,7 +1683,9 @@ const defaultSortBy = () =>
 // upstream's provider-dependent default
 const fallbackSortBy = () =>
   globalSortDefault.value ||
-  (props.sortKeys !== DEFAULT_LISTING_SORT_KEYS ? props.sortKeys[0] : undefined) ||
+  (props.sortKeys !== DEFAULT_LISTING_SORT_KEYS
+    ? props.sortKeys[0]
+    : undefined) ||
   defaultSortBy();
 
 // a listing on its default sort moves to the default of a newly selected
