@@ -447,8 +447,10 @@
         </div>
       </v-infinite-scroll>
 
+      <!-- an unfiltered listing without items can explain itself -->
+      <slot v-if="showCustomEmptyState" name="empty" />
       <!-- subtle message shown when there are no items to display -->
-      <Empty v-if="showEmptyState" class="border-none">
+      <Empty v-else-if="showEmptyState" class="border-none">
         <EmptyHeader>
           <EmptyMedia variant="icon">
             <FilterX v-if="hasActiveFilters" />
@@ -708,6 +710,7 @@ import {
   onMounted,
   reactive,
   ref,
+  useSlots,
   useTemplateRef,
   watch,
   watchEffect,
@@ -730,6 +733,9 @@ export interface Props {
   sortKeys?: string[];
   sortListing?: ListingType;
   sortOptionExcludeFields?: SortField[];
+  // the sort the listing is on, for the selected provider filter, while the
+  // user has not picked one (default: the first sort option)
+  defaultSortBy?: (provider: string[] | undefined) => string | undefined;
   showTrackNumber?: boolean;
   showProvider?: boolean;
   showAlbum?: boolean;
@@ -838,6 +844,7 @@ const props = withDefaults(defineProps<Props>(), {
   sortKeys: () => DEFAULT_LISTING_SORT_KEYS,
   sortListing: undefined,
   sortOptionExcludeFields: () => [],
+  defaultSortBy: undefined,
   showTrackNumber: true,
   showProvider: undefined,
   showAlbum: true,
@@ -977,6 +984,7 @@ const emit = defineEmits<{
 // global refs
 const router = useRouter();
 const route = useRoute();
+const slots = useSlots();
 const { t, te } = useI18n();
 const { open: openCommandCenter } = useCommandCenter();
 const {
@@ -1082,8 +1090,9 @@ const {
   enabledColumns: enabledTrackColumns,
   visibleColumns: trackColumns,
   setEnabledColumns: setEnabledTrackColumns,
-} = useTrackTableColumns(() =>
-  props.trackTable ? listContainer.value : undefined,
+} = useTrackTableColumns(
+  () => (props.trackTable ? listContainer.value : undefined),
+  () => pagedItems.value,
 );
 const gridSize = ref(GRID_SIZE_DEFAULT);
 const showGridActions = ref(true);
@@ -1662,6 +1671,29 @@ watch(sortOptions, () => {
   loadData(true, undefined, true);
 });
 
+// the sort the listing is on while the user has not picked one
+const defaultSortBy = () =>
+  props.defaultSortBy?.(params.value.provider) ??
+  (sortOptions.value[0]
+    ? librarySorting.sortByOption(sortOptions.value[0])
+    : params.value.sortBy);
+
+// fork: the sort a listing falls back to without a per-listing pick: the shared
+// default for this listing > the view's declared sortKeys (e.g. Listen Later) >
+// upstream's provider-dependent default
+const fallbackSortBy = () =>
+  globalSortDefault.value ||
+  (props.sortKeys !== DEFAULT_LISTING_SORT_KEYS ? props.sortKeys[0] : undefined) ||
+  defaultSortBy();
+
+// a listing on its default sort moves to the default of a newly selected
+// provider
+const followDefaultSort = () => {
+  if (!props.sortListing || !sortOptionsLoaded.value) return;
+  if (savedPrefs.value.sortBy) return;
+  params.value.sortBy = librarySorting.normalizeSortBy(fallbackSortBy());
+};
+
 const changeSort = function (sort_key?: string) {
   if (sort_key !== undefined) {
     params.value.sortBy = sort_key;
@@ -1771,6 +1803,7 @@ const changeProviderFilter = function (providerId: string) {
   // the user's own pick is what gets saved and shown from here on
   carriedProvider = undefined;
   saveProviderFilter();
+  followDefaultSort();
   loadData(true, undefined, true);
 };
 
@@ -1876,6 +1909,10 @@ const hasAnyReviewFilter = computed(
 
 const showEmptyState = computed(
   () => !loadPending.value && !loadError.value && pagedItems.value.length == 0,
+);
+
+const showCustomEmptyState = computed(
+  () => showEmptyState.value && !hasActiveFilters.value && !!slots.empty,
 );
 
 const firstLoadFailed = computed(
@@ -2678,42 +2715,6 @@ const restoreSettings = async function () {
       props.hideActionsByDefault,
     );
 
-  // sortBy: per-listing override (prefs.sortBy) > shared default for this
-  // listing (globalSortDefault) > the listing's own declared default (a view
-  // passing sortKeys, e.g. Listen Later) > the server's first sort option.
-  // Server-sorted listings (sortListing) normalize it against the sort options
-  // the server offers.
-  if (props.sortListing) {
-    if (sortOptionsLoaded.value) {
-      const defaultSortBy = sortOptions.value[0]
-        ? librarySorting.sortByOption(sortOptions.value[0])
-        : params.value.sortBy;
-      const normalizedSortBy = librarySorting.normalizeSortBy(
-        prefs.sortBy ||
-          globalSortDefault.value ||
-          (props.sortKeys !== DEFAULT_LISTING_SORT_KEYS
-            ? props.sortKeys[0]
-            : undefined) ||
-          defaultSortBy,
-      );
-      params.value.sortBy = normalizedSortBy;
-      if (prefs.sortBy && normalizedSortBy !== prefs.sortBy) {
-        setItemsListingPreference(
-          props.path || props.itemtype,
-          props.itemtype,
-          "sortBy",
-          normalizedSortBy,
-        );
-      }
-    }
-  } else {
-    params.value.sortBy = resolveSortPreference(
-      prefs.sortBy,
-      globalSortDefault.value,
-      props.sortKeys,
-    );
-  }
-
   // a filter the saved settings leave off is turned off here too: a save that
   // lands while a later one is still queued restores what it carried, and the
   // later one has to be able to take that back
@@ -2822,6 +2823,34 @@ const restoreSettings = async function () {
     prefs.criticalReceptionMatch === "any"
   ) {
     params.value.criticalReceptionMatch = "any";
+  }
+
+  // sortBy: per-listing override (prefs.sortBy) > fallbackSortBy() (shared
+  // default, the view's declared sortKeys, the provider-dependent default, the
+  // server's first sort option). The default can depend on the provider filter
+  // restored above. Server-sorted listings (sortListing) normalize it against
+  // the sort options the server offers.
+  if (props.sortListing) {
+    if (sortOptionsLoaded.value) {
+      const normalizedSortBy = librarySorting.normalizeSortBy(
+        prefs.sortBy || fallbackSortBy(),
+      );
+      params.value.sortBy = normalizedSortBy;
+      if (prefs.sortBy && normalizedSortBy !== prefs.sortBy) {
+        setItemsListingPreference(
+          props.path || props.itemtype,
+          props.itemtype,
+          "sortBy",
+          normalizedSortBy,
+        );
+      }
+    }
+  } else {
+    params.value.sortBy = resolveSortPreference(
+      prefs.sortBy,
+      globalSortDefault.value,
+      props.sortKeys,
+    );
   }
 
   // get stored searchquery (but only if we're allowed to store the state);
@@ -3002,6 +3031,12 @@ watch(
 watch(
   () => props.updateAvailable,
   (newVal) => {
+    // an empty listing has no rows to keep in place, so it shows the update
+    // itself; a load that is still running queues the refresh
+    if (newVal && pagedItems.value.length === 0) {
+      onRefreshClicked();
+      return;
+    }
     if (loading.value) return;
     newContentAvailable.value = newVal;
   },
@@ -3197,7 +3232,10 @@ onMounted(async () => {
     const carried = offeredCarriedProvider();
     const switchProvider =
       carried !== undefined && params.value.provider?.[0] !== carried;
-    if (switchProvider) params.value.provider = [carried];
+    if (switchProvider) {
+      params.value.provider = [carried];
+      followDefaultSort();
+    }
     const carriedTypes = offeredCarriedAlbumTypes();
     const switchAlbumTypes =
       carriedTypes !== undefined &&

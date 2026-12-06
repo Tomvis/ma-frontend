@@ -195,11 +195,9 @@ describe("multiple-choice adapters", () => {
       "BTwo",
       "CThree",
     ]);
-    expect(buttons.map((button) => button.attributes("aria-pressed"))).toEqual([
-      "false",
-      "false",
-      "false",
-    ]);
+    expect(buttons.some((button) => button.find(".sr-only").exists())).toBe(
+      false,
+    );
 
     await buttons[1].trigger("click");
 
@@ -217,28 +215,36 @@ describe("multiple-choice adapters", () => {
     });
     const buttons = wrapper.findAll("button");
 
-    expect(buttons.map((button) => button.attributes("aria-pressed"))).toEqual([
-      "false",
-      "true",
-    ]);
+    expect(
+      buttons.map((button) =>
+        button.find(".sr-only").exists() ? button.get(".sr-only").text() : null,
+      ),
+    ).toEqual([null, "providers.music_quiz.your_answer"]);
     expect(buttons.every((button) => button.element.disabled)).toBe(true);
     expect(buttons[0].find("svg").exists()).toBe(false);
     expect(buttons[1].find("svg").exists()).toBe(true);
     wrapper.unmount();
   });
 
-  it("renders no result banner on reveal since results live in the player header", () => {
+  it.each([
+    {
+      name: "a submitted answer",
+      answer: {
+        suggestion_id: "two",
+        answered_at: 10,
+        correct: true,
+        points: 7,
+      },
+    },
+    { name: "no answer", answer: undefined },
+  ])("renders nothing on reveal with $name", ({ answer }) => {
+    // The round result banner above the stage says how the answer went.
     const state = {
       ...playerState,
       phase: "reveal",
       you: {
         ...playerState.you,
-        answer: {
-          suggestion_id: "two",
-          answered_at: 10,
-          correct: true,
-          points: 7,
-        },
+        answer,
       },
     } satisfies MusicQuizGuessTheSongPersonalizedState;
 
@@ -250,10 +256,8 @@ describe("multiple-choice adapters", () => {
       },
     });
 
-    expect(wrapper.text()).not.toContain("providers.music_quiz.correct");
-    expect(wrapper.text()).not.toContain(
-      "providers.music_quiz.no_answer_submitted",
-    );
+    expect(wrapper.text()).toBe("");
+    expect(wrapper.find('[role="status"]').exists()).toBe(false);
     wrapper.unmount();
   });
 

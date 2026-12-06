@@ -156,9 +156,9 @@ describe("MusicQuizDashboardView", () => {
     expect(wrapper.text()).toContain("providers.music_quiz.no_active_game");
     expect(wrapper.find('[data-testid="new-game"]').exists()).toBe(false);
     expect(wrapper.findAll('[data-testid="new-game-empty"]')).toHaveLength(1);
-    expect(wrapper.find('[data-testid="music-quiz-setup"]').exists()).toBe(
-      false,
-    );
+    expect(
+      wrapper.find('[data-testid="music-quiz-stepped-setup"]').exists(),
+    ).toBe(false);
 
     await wrapper.get('[data-testid="new-game-empty"]').trigger("click");
 
@@ -167,9 +167,9 @@ describe("MusicQuizDashboardView", () => {
       expect.arrayContaining(["sm:max-w-[calc(100%-2rem)]", "lg:max-w-3xl"]),
     );
     expect(setupDialog.classes()).not.toContain("sm:max-w-3xl");
-    expect(wrapper.find('[data-testid="music-quiz-setup"]').exists()).toBe(
-      true,
-    );
+    expect(
+      wrapper.find('[data-testid="music-quiz-stepped-setup"]').exists(),
+    ).toBe(true);
 
     wrapper.unmount();
   });
@@ -197,9 +197,9 @@ describe("MusicQuizDashboardView", () => {
       .trigger("click");
     await wrapper.get('[data-testid="cancel-setup"]').trigger("click");
 
-    expect(wrapper.find('[data-testid="music-quiz-setup"]').exists()).toBe(
-      false,
-    );
+    expect(
+      wrapper.find('[data-testid="music-quiz-stepped-setup"]').exists(),
+    ).toBe(false);
 
     await wrapper.get('[data-testid="new-game-empty"]').trigger("click");
     await flushPromises();
@@ -416,15 +416,13 @@ function mountDashboard() {
           template: "<div><slot /></div>",
         },
         MusicQuizConnectionBanners: true,
+        MusicQuizHostControlStrip: true,
         MusicQuizQrCard: true,
         MusicQuizGameSettingsSheet: {
           props: ["open", "showPluginSettings"],
           emits: ["update:open", "plugin-settings"],
           template:
             '<div v-if="open" data-testid="game-settings-sheet" :data-show-plugin-settings="String(showPluginSettings)"><button data-testid="sheet-plugin-settings" @click="$emit(\'plugin-settings\')" /></div>',
-        },
-        MusicQuizHostPanel: {
-          template: '<div><slot name="game" /></div>',
         },
         ShowDashboardButton: {
           props: ["dashboard"],
@@ -435,7 +433,7 @@ function mountDashboard() {
           template: '<header><slot name="actions" /></header>',
         },
         MusicQuizSessionPanels: true,
-        MusicQuizSetupWizard: {
+        MusicQuizSteppedSetup: {
           props: ["playbackSelection"],
           emits: ["update:playbackSelection", "create"],
           setup: () => ({
@@ -446,7 +444,7 @@ function mountDashboard() {
             },
           }),
           template:
-            '<div data-testid="music-quiz-setup"><span data-testid="playback-mode">{{ playbackSelection.mode }}</span><button data-testid="select-remote-playback" @click="$emit(\'update:playbackSelection\', { mode: \'remote\', venuePlayerId: \'living-room\' })">Remote</button><button data-testid="create-on-laptop" @click="$emit(\'create\', laptopRequest)">Create</button></div>',
+            '<div data-testid="music-quiz-stepped-setup"><span data-testid="playback-mode">{{ playbackSelection.mode }}</span><button data-testid="select-remote-playback" @click="$emit(\'update:playbackSelection\', { mode: \'remote\', venuePlayerId: \'living-room\' })">Remote</button><button data-testid="create-on-laptop" @click="$emit(\'create\', laptopRequest)">Create</button></div>',
         },
       },
     },
@@ -458,7 +456,6 @@ function createDefinition() {
     game: {
       adapters: {
         host: { template: "<div />" },
-        hostPanel: { template: "<div />" },
         present: { template: "<div />" },
       },
       icon: { template: "<span />" },

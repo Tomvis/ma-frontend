@@ -46,8 +46,9 @@ export interface ItemsListingPreferences extends ReviewFilterParams {
 export async function setUserPreference(
   key: string,
   value: unknown,
+  options?: CommandOptions,
 ): Promise<boolean> {
-  return await setUserPreferences({ [key]: value });
+  return await setUserPreferences({ [key]: value }, options);
 }
 
 /**
