@@ -734,8 +734,8 @@
             "title": "Playback",
             "description": "Crossfade, volume normalization, smart shuffle and autoplay"
         },
-        "tap_and_play": {
-            "title": "Tap & play",
+        "play_and_queue": {
+            "title": "Play & queue",
             "description": "What playing an item puts in the queue"
         },
         "library": {
@@ -840,8 +840,7 @@
             "display_settings": "Display",
             "dsp": "DSP",
             "audio_analysis": "Audio analysis",
-            "audiobooks": "Audiobooks",
-            "tap": "Tap"
+            "audiobooks": "Audiobooks"
         },
         "remote_access_qr_code": "QR Code",
         "remote_access_qr_code_description": "Scan with your phone camera to connect instantly.",
@@ -1992,6 +1991,8 @@
             "theme_language": "Theme and language",
             "interface": "Interface",
             "interface_description": "Preferences that follow your account on every device",
+            "tap_and_play": "Tap & play",
+            "tap_and_play_description": "What clicking an item does",
             "device": "This device",
             "device_description": "Settings that only apply on this device",
             "security": "Security",
@@ -2545,6 +2546,8 @@
             "timeline_tap_hint": "Tap a space to place it",
             "timeline_drag_keys": "Use the up and down arrow keys to move it.",
             "timeline_lock_in": "Lock in",
+            "timeline_lock_in_hurry": "Lock in before time runs out",
+            "timeline_not_locked_in": "Your spot wasn't locked in, so it didn't count.",
             "timeline_locked_in": "Locked in",
             "timeline_progress": "Round progress",
             "timeline_placed_count": "{0} placed",
@@ -2664,6 +2667,8 @@
             "title_reveal_attempts_left": "{count} guess left | {count} guesses left",
             "title_reveal_your_guesses": "Your guesses",
             "title_reveal_close": "So close!",
+            "title_reveal_send_hurry": "Send your guess before time runs out",
+            "title_reveal_not_sent": "Your last guess wasn't sent, so it didn't count.",
             "title_reveal_solved": "You got it!",
             "title_reveal_points": "+{0} points",
             "title_reveal_solved_players": "Guessed",
