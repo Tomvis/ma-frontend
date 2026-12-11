@@ -28,6 +28,8 @@ const { apiMock, hasScope, routerPush } = vi.hoisted(() => ({
     getLibraryItem: vi.fn(),
     providerManifests: {},
     players: {},
+    // fork: listen-later composable subscribes to api events
+    subscribe: vi.fn(() => () => {}),
   },
   hasScope: vi.fn<(scope: Scope) => boolean>(),
   routerPush: vi.fn(),
