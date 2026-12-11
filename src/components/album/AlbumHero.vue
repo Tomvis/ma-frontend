@@ -45,6 +45,8 @@
         :disabled="!radioSupported(item)"
         @click="gotoRadio(item)"
       />
+      <!-- enhanced: Listen Later toggle -->
+      <ListenLaterButton :album="item" />
       <!-- outside the library the services listed beside already say where it is from -->
       <DetailHeroSourceBadge :item="item" library-only />
     </template>
@@ -57,6 +59,7 @@
 </template>
 
 <script setup lang="ts">
+import ListenLaterButton from "@/components/album/ListenLaterButton.vue";
 import DetailHero from "@/components/details/DetailHero.vue";
 import DetailHeroButton from "@/components/details/DetailHeroButton.vue";
 import DetailHeroCover from "@/components/details/DetailHeroCover.vue";
