@@ -588,16 +588,12 @@ export const showPlayMenuForMediaItem = async function (
   ) {
     playMenuItems.push(playPodcastFromHereMenuItem(firstItem, parentItem));
   }
-  const defaultEnqueueOption = await getDefaultEnqueueOption(firstItem);
   if (isAudioSource(firstItem)) {
-    playMenuItems.push(
-      startAudioSourceMenuItem(playableItems, defaultEnqueueOption),
-    );
+    playMenuItems.push(startAudioSourceMenuItem(playableItems));
   } else {
     playMenuItems.push(
       ...buildEnqueueMenuItems(
         playableItems,
-        defaultEnqueueOption,
         // the order of a single album/playlist's own tracks
         playableItems.length == 1 ? tracksSortBy : undefined,
         playableItems.length == 1 ? tracksSortField : undefined,
@@ -668,6 +664,7 @@ export const getContextMenuItems = async function (
       MediaType.PLAYLIST,
       MediaType.PODCAST,
       MediaType.PODCAST_EPISODE,
+      MediaType.RADIO,
       MediaType.TRACK,
     ].includes(items[0].media_type) &&
     (itemIsAvailable(items[0]) || isExternalItem(items[0]))
@@ -1161,7 +1158,7 @@ export const getContextMenuItems = async function (
   }
 
   // remove from library (a personal playlist only by whoever manages it)
-  const managesSelectedPlaylists = items.every(
+  const managesSelectedPlaylists = actionTargets.every(
     (item) =>
       item.media_type !== MediaType.PLAYLIST ||
       !("access" in item) ||
@@ -1705,10 +1702,10 @@ export const getContextMenuItems = async function (
   // share playlist (a Music Assistant playlist the user owns or manages)
   if (
     items.length === 1 &&
-    items[0].media_type === MediaType.PLAYLIST &&
-    "provider_mappings" in items[0]
+    resolvedItem.media_type === MediaType.PLAYLIST &&
+    "provider_mappings" in resolvedItem
   ) {
-    const playlist = items[0] as Playlist;
+    const playlist = resolvedItem as Playlist;
     if (
       canEditLibrary &&
       canSharePlaylist(playlist, store.currentUser, managesLibrary)
@@ -1925,14 +1922,10 @@ export const getPlaybackContextMenuItems = async function (
   if (playableItems.length == 0) return playMenuItems;
   const firstItem = playableItems[0];
 
-  const defaultEnqueueOption = await getDefaultEnqueueOption(firstItem);
-
   if (!store.activePlayer) return playMenuItems;
 
   if (isAudioSource(firstItem)) {
-    playMenuItems.push(
-      startAudioSourceMenuItem(playableItems, defaultEnqueueOption),
-    );
+    playMenuItems.push(startAudioSourceMenuItem(playableItems));
     return playMenuItems;
   }
 
@@ -1985,18 +1978,12 @@ export const getPlaybackContextMenuItems = async function (
       playMenuItems.push(playPodcastFromHereMenuItem(firstItem, parentItem));
     }
   }
-  // Default/configured enqueue option at the top (if play from here is not applicable)
-  else if (
-    defaultEnqueueOption === undefined ||
-    [QueueOption.PLAY, QueueOption.REPLACE].includes(defaultEnqueueOption)
-  ) {
+  // play now the server's default way at the top (if play from here is not applicable)
+  else {
     playMenuItems.push({
       label: "play_now",
       action: () => {
-        api.playMedia(
-          playableItems.map((x) => x.uri),
-          defaultEnqueueOption,
-        );
+        api.playMedia(playableItems.map((x) => x.uri));
       },
       icon: PlayCircle,
       labelArgs: [],
@@ -2007,7 +1994,7 @@ export const getPlaybackContextMenuItems = async function (
   // "Enqueue..." submenu with all enqueue options
   playMenuItems.push({
     label: "enqueue",
-    subItems: buildEnqueueMenuItems(playableItems, defaultEnqueueOption),
+    subItems: buildEnqueueMenuItems(playableItems),
     icon: ListMusic,
     labelArgs: [],
   });
@@ -2144,64 +2131,28 @@ const runProviderMenuAction = async function (
   }
 };
 
-// Radio and AudioSource are both live, infinite streams and share a single enqueue
-// default on the server; every other media type has its own config key.
-const LIVE_SOURCE_MEDIA_TYPES = [MediaType.RADIO, MediaType.AUDIO_SOURCE];
-
-/**
- * The configured default enqueue option for the given item's media type, or
- * undefined for a role that may not read it: a play command without an option
- * gets the same default from the server.
- *
- * Only "play" and "replace" are configurable, so either way the item starts
- * playing right away.
- */
-const getDefaultEnqueueOption = async function (
-  item: MediaItemTypeOrItemMapping,
-): Promise<QueueOption | undefined> {
-  // the server's own defaults apply to a role that may not read the core settings
-  if (!authManager.hasScope(Scope.CONFIG_CORE_READ)) {
-    return undefined;
-  }
-  const configKey = LIVE_SOURCE_MEDIA_TYPES.includes(item.media_type)
-    ? "default_enqueue_option_live_sources"
-    : `default_enqueue_option_${item.media_type}`;
-  return (await api.getCoreConfigValue(
-    "player_queues",
-    configKey,
-  )) as QueueOption;
-};
-
 // what the standard experience calls its three ways to start or queue items
 const STANDARD_QUEUE_OPTION_LABELS: Partial<Record<QueueOption, string>> = {
   [QueueOption.PLAY]: "play_now",
-  [QueueOption.REPLACE]: "play_now",
   [QueueOption.NEXT]: "play_next",
   [QueueOption.ADD]: "queue_option.add",
 };
 
 /**
- * Menu entries for the ways the given items can be started or queued, with the
- * configured default, when known, marked as selected. The expert gets every way;
- * the standard experience gets three: playing now the way the default does,
- * playing next and adding to the queue. On a queue that plays a mix, adding reads
- * as adding to the mix. tracksSortBy orders the tracks of an album or playlist the
- * way its page shows them.
+ * Menu entries for the ways the given items can be started or queued. The expert
+ * gets every way; the standard experience gets three: playing now the server's
+ * default way, playing next and adding to the queue. On a queue that plays a mix,
+ * adding reads as adding to the mix. tracksSortBy orders the tracks of an album or
+ * playlist the way its page shows them.
  */
 const buildEnqueueMenuItems = function (
   items: MediaItemTypeOrItemMapping[],
-  defaultEnqueueOption: QueueOption | undefined,
   tracksSortBy?: string,
   tracksSortField?: SortField,
   tracksSortDirection?: SortDirection,
 ): ContextMenuItem[] {
   const expert = expertMode();
   // left unset, playing now follows the server's own default
-  const playNow =
-    defaultEnqueueOption === QueueOption.PLAY ||
-    defaultEnqueueOption === QueueOption.REPLACE
-      ? defaultEnqueueOption
-      : undefined;
   const options: (QueueOption | undefined)[] = expert
     ? [
         QueueOption.PLAY,
@@ -2210,7 +2161,7 @@ const buildEnqueueMenuItems = function (
         QueueOption.REPLACE,
         QueueOption.REPLACE_NEXT,
       ]
-    : [playNow, QueueOption.NEXT, QueueOption.ADD];
+    : [undefined, QueueOption.NEXT, QueueOption.ADD];
   return options.map((option) => {
     const shownAs = option ?? QueueOption.PLAY;
     return {
@@ -2243,7 +2194,6 @@ const buildEnqueueMenuItems = function (
       icon: queueOptionIconMap[shownAs],
       labelArgs: [],
       disabled: !store.activePlayer,
-      selected: option !== undefined && option === defaultEnqueueOption,
     };
   });
 };
@@ -2253,20 +2203,15 @@ const buildEnqueueMenuItems = function (
  *
  * An AudioSource hands the player over to a live external source (Spotify Connect,
  * an AirPlay receiver, ...) that never ends, so anything placed behind it in the
- * queue would never be reached: starting it is the only meaningful action. The
- * configured default decides whether the existing queue is kept or replaced.
+ * queue would never be reached: starting it is the only meaningful action.
  */
 const startAudioSourceMenuItem = function (
   items: MediaItemTypeOrItemMapping[],
-  defaultEnqueueOption: QueueOption | undefined,
 ): ContextMenuItem {
   return {
     label: "play_now",
     action: () => {
-      api.playMedia(
-        items.map((x) => x.uri),
-        defaultEnqueueOption,
-      );
+      api.playMedia(items.map((x) => x.uri));
     },
     icon: PlayCircle,
     labelArgs: [],
