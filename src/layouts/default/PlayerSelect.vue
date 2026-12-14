@@ -98,6 +98,18 @@
               {{ $t("player_select.show_active_players_first") }}
             </DropdownMenuCheckboxItem>
             <DropdownMenuCheckboxItem
+              :model-value="showGroupedPlayers"
+              @select.prevent
+              @update:model-value="
+                setBooleanPreference(
+                  PLAYER_SELECT_PREFERENCES.showGroupedPlayers,
+                  $event,
+                )
+              "
+            >
+              {{ $t("player_select.list_grouped_players") }}
+            </DropdownMenuCheckboxItem>
+            <DropdownMenuCheckboxItem
               :model-value="showGroupMemberNames"
               @select.prevent
               @update:model-value="
@@ -143,6 +155,12 @@
         </div>
 
         <div class="space-y-2 px-3 pt-3">
+          <WebPlayerPrompt
+            v-if="webPlayerPromptVisible"
+            :enabling="enablingWebPlayer"
+            @enable="enableWebPlayer"
+            @decline="declineWebPlayer"
+          />
           <p
             v-if="filteredPlayers.length === 0"
             class="text-muted-foreground px-3 py-8 text-center text-sm"
@@ -184,6 +202,7 @@
 <script setup lang="ts">
 import PanelDragHandle from "@/components/PanelDragHandle.vue";
 import PlayerCard from "@/components/PlayerCard.vue";
+import WebPlayerPrompt from "@/components/WebPlayerPrompt.vue";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -199,8 +218,13 @@ import {
   PopoverContent,
 } from "@/components/ui/popover";
 import { SearchInput } from "@/components/ui/search-input";
-import { useOrderedPlayers } from "@/composables/useOrderedPlayers";
+import {
+  SHOW_GROUPED_PLAYERS_PREFERENCE,
+  useOrderedPlayers,
+  useShowGroupedPlayers,
+} from "@/composables/useOrderedPlayers";
 import { useUserPreferences } from "@/composables/userPreferences";
+import { useWebPlayerPrompt } from "@/composables/useWebPlayerPrompt";
 import { preventOnScreenKeyboardOnOpen } from "@/helpers/dialog_focus";
 import {
   PLAYER_BAR_POPOUT_COLLISION_PADDING,
@@ -211,6 +235,7 @@ import {
 import { keepPlayerOrder } from "@/helpers/player_order";
 import {
   canEditPlayerGroup,
+  getGroupedWithPlayerId,
   getPlayerDisplayName,
   isBuiltinPlayer,
   isPlayerActive,
@@ -220,6 +245,7 @@ import {
 import { api } from "@/plugins/api";
 import { PlayerType, Scope, type Player } from "@/plugins/api/interfaces";
 import { authManager } from "@/plugins/auth";
+import { companionMode } from "@/plugins/companion";
 import { eventbus } from "@/plugins/eventbus";
 import { store } from "@/plugins/store";
 import { webPlayer } from "@/plugins/web_player";
@@ -243,6 +269,7 @@ const PLAYER_SELECT_PREFERENCES = {
   showSelectedPlayerFirst: "playerSelect.showSelectedPlayerFirst",
   showActivePlayersFirst: "playerSelect.showActivePlayersFirst",
   showGroupMemberNames: "playerSelect.showGroupMemberNames",
+  showGroupedPlayers: SHOW_GROUPED_PLAYERS_PREFERENCE,
 } as const;
 
 const playerSearchQuery = ref("");
@@ -266,6 +293,7 @@ const showGroupMemberNames = getPreference<boolean>(
   PLAYER_SELECT_PREFERENCES.showGroupMemberNames,
   true,
 );
+const showGroupedPlayers = useShowGroupedPlayers();
 let menuTrigger: HTMLElement | null = null;
 let lastInteractionWasKeyboard = false;
 let restoreFocusOnClose = false;
@@ -292,6 +320,14 @@ const panelPlayers = computed(() =>
 const showSearch = computed(
   () => orderedPlayers.value.length > SEARCH_PLAYER_THRESHOLD,
 );
+
+const {
+  visible: webPlayerPromptVisible,
+  enabling: enablingWebPlayer,
+  enable: enableWebPlayer,
+  decline: declineWebPlayer,
+  cancelSelect: cancelWebPlayerSelect,
+} = useWebPlayerPrompt(activatePlayer);
 
 // the fullscreen player covers the player bar, so the panel pops out of the
 // player select button in there and stays on top of it
@@ -452,6 +488,8 @@ function selectPlayer(player: Player) {
   }
   // an audio input can't be a playback target; its row is informational
   if (player.type === PlayerType.SOURCE) return;
+  // a pick made while this device's own player starts up wins over it
+  cancelWebPlayerSelect();
   activatePlayer(player.player_id);
   store.showPlayersMenu = false;
 }
@@ -557,16 +595,21 @@ function selectDefaultPlayer() {
   // both a remembered built-in player and a remembered player that is not known
   // (yet) register a moment after startup, so leave the selection empty until
   // they show up instead of settling for another player
-  if (lastPlayerId === BUILTIN_PLAYER_PREFERENCE) return selectBuiltinPlayer();
-  if (lastPlayerId) {
+  if (lastPlayerId === BUILTIN_PLAYER_PREFERENCE) {
+    // a device without a built-in player has nothing to wait for
+    if (hasBuiltinPlayer()) return selectBuiltinPlayer();
+  } else if (lastPlayerId) {
     const lastPlayer = resolvePlayer(lastPlayerId);
     if (!lastPlayer) return;
     if (isSelectablePlayer(lastPlayer)) return lastPlayer.player_id;
   }
   const builtinPlayerId = selectBuiltinPlayer();
   if (builtinPlayerId) return builtinPlayerId;
-  const selectablePlayers = orderedPlayers.value.filter((player) =>
-    isSelectablePlayerId(player.player_id),
+  // playing on a grouped player can take it out of its group, so only the
+  // user picks one
+  const selectablePlayers = orderedPlayers.value.filter(
+    (player) =>
+      isSelectablePlayerId(player.player_id) && !getGroupedWithPlayerId(player),
   );
   return (selectablePlayers.find(isPlayerActive) ?? selectablePlayers[0])
     ?.player_id;
@@ -579,6 +622,13 @@ function selectBuiltinPlayer() {
   if (isSelectablePlayerId(store.companionPlayerId)) {
     return store.companionPlayerId;
   }
+}
+
+/**
+ * Whether this device brings a player of its own.
+ */
+function hasBuiltinPlayer() {
+  return companionMode.value || webPlayer.enabled === true;
 }
 
 function isSelectablePlayerId(playerId: string | null | undefined) {
