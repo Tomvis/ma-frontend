@@ -428,3 +428,12 @@ html {
 .sp-fluid :where(.text-xl) {
   font-size: 1.25em;
 }
+
+/* WebKit (Safari, desktop app) hangs building its accessibility tree when an
+   inline-flex element whose only content is a ::before glyph sits in a flex
+   box inside a list item: a font icon in a sidebar row (MUSIC-272).
+   inline-block draws the same glyph without it. */
+li .v-icon {
+  display: inline-block;
+  text-align: center;
+}
