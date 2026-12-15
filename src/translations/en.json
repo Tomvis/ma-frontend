@@ -1759,6 +1759,19 @@
     "cancel": "Cancel",
     "transfer_queue": "Move queue to",
     "transfer_queue_no_audio": "Audio isn't available on this device yet.",
+    "move_or_join": {
+        "offer": "Offer to move or join music",
+        "is_playing": "{player} is playing",
+        "is_playing_title": "{player} is playing {title}",
+        "is_playing_title_artist": "{player} is playing {title} · {artist}",
+        "join": "Join",
+        "move_here": "Move here",
+        "move_playback_here": "Move playback here",
+        "hide": "Hide",
+        "hidden": "Hidden",
+        "hidden_description": "Turn it back on in the player list, under Display options.",
+        "undo": "Undo"
+    },
     "power_on_player": "Power on",
     "power_off_player": "Power off",
     "player_group_playback": {
@@ -3806,6 +3819,8 @@
     "grouped_with": "Grouped with {name}",
     "player_select": {
         "active_player_volume_only": "Only show volume sliders for active players",
+        "active_players": "Active",
+        "idle_players": "Idle",
         "disable_player_confirmation": "This player will be hidden until it is enabled again in player settings.",
         "disable_player_title": "Disable {0}?",
         "display_options": "Display options",
@@ -4128,7 +4143,7 @@
             },
             "player_select": {
                 "title": "Pick a player",
-                "description": "Choose where the music plays. Pick a player and press play."
+                "description": "Every player has its own music. Pick the one you want to control; what plays on the others keeps playing. To take the music with you, pick another player and choose Move here."
             },
             "player_group": {
                 "title": "Group players",
