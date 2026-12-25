@@ -130,8 +130,10 @@ vi.mock("vue-i18n", async (importOriginal) => ({
   useI18n: () => ({
     t: (
       _key: string,
-      ...args: [string] | [Record<string, string | null>, string]
+      ...args: [] | [string] | [Record<string, string | null>, string]
     ) => {
+      // fork: OidcLoginButton passes no fallback
+      if (args.length === 0) return _key;
       if (args.length === 1) return args[0];
       const [named, fallback] = args;
       return fallback.replace(/{(\w+)}/g, (_match, name) => `${named[name]}`);
