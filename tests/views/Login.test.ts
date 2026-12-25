@@ -17,6 +17,7 @@ import {
   type MockInstance,
   vi,
 } from "vitest";
+import { HA_MAIN_WINDOW_NAME } from "@/helpers/embedded";
 import { createCodeChallenge } from "@/helpers/pkce";
 import { user } from "../fixtures/user";
 
@@ -35,6 +36,7 @@ const mocks = vi.hoisted(() => ({
   getPersistentToken: vi.fn(),
   getToken: vi.fn(),
   getStoredRemoteId: vi.fn(),
+  isDashboardViewer: vi.fn(),
   guestSessionKind: vi.fn(),
   leaveGuestSession: vi.fn(),
   returnToFullApp: vi.fn(),
@@ -50,6 +52,8 @@ const mocks = vi.hoisted(() => ({
       external_url?: string | null;
     } | null,
   },
+  proxyEnsureReady: vi.fn(),
+  setBaseUrl: vi.fn(),
   setToken: vi.fn(),
   startAuthorization: vi.fn<MusicAssistantApi["startAuthorization"]>(),
   toastError: vi.fn(),
@@ -65,12 +69,14 @@ vi.mock("@/plugins/api", async () => {
   // assignments to a plain { value } would never reach the watcher.
   const { ref } = await vi.importActual<typeof import("vue")>("vue");
   mocks.apiState = ref(mocks.apiState.value);
+  mocks.serverInfo = ref(mocks.serverInfo.value);
   return {
     ConnectionLostError: class ConnectionLostError extends Error {},
     ConnectionState: {
       AUTHENTICATED: "authenticated",
       AUTHENTICATING: "authenticating",
       AUTH_REQUIRED: "auth_required",
+      CONNECTED: "connected",
       DISCONNECTED: "disconnected",
       FAILED: "failed",
       RECONNECTING: "reconnecting",
@@ -96,11 +102,12 @@ vi.mock("@/plugins/auth", () => ({
     getPersistentToken: mocks.getPersistentToken,
     getToken: mocks.getToken,
     guestSessionKind: mocks.guestSessionKind,
-    isDashboardViewer: () => false,
+    isDashboardViewer: mocks.isDashboardViewer,
     isGuestAccessSession: () =>
       sessionStorage.getItem("ma_guest_access_token") !== null,
     leaveGuestSession: mocks.leaveGuestSession,
     returnToFullApp: mocks.returnToFullApp,
+    setBaseUrl: mocks.setBaseUrl,
     setToken: mocks.setToken,
   },
 }));
@@ -114,10 +121,21 @@ vi.mock("@/plugins/remote", () => ({
   },
 }));
 
+vi.mock("@/plugins/remote/http-proxy", () => ({
+  httpProxyBridge: { ensureReady: mocks.proxyEnsureReady },
+}));
+
 vi.mock("vue-i18n", async (importOriginal) => ({
   ...(await importOriginal<typeof import("vue-i18n")>()),
   useI18n: () => ({
-    t: (_key: string, fallback: string) => fallback,
+    t: (
+      _key: string,
+      ...args: [string] | [Record<string, string | null>, string]
+    ) => {
+      if (args.length === 1) return args[0];
+      const [named, fallback] = args;
+      return fallback.replace(/{(\w+)}/g, (_match, name) => `${named[name]}`);
+    },
   }),
 }));
 
@@ -188,8 +206,12 @@ const textFieldStub = {
     '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
 };
 
-function mountLogin(realOidcButton = false): VueWrapper {
+function mountLogin(
+  attrs: Record<string, unknown> = {},
+  realOidcButton = false,
+): VueWrapper {
   return mount(Login, {
+    attrs,
     global: {
       mocks: {
         $t: (_key: string, fallback: string) => fallback,
@@ -343,6 +365,8 @@ beforeEach(() => {
     sessionStorage.setItem("ma_guest_access_token", token);
   });
   mocks.getStoredRemoteId.mockReturnValue(null);
+  mocks.isDashboardViewer.mockReturnValue(false);
+  mocks.proxyEnsureReady.mockResolvedValue(undefined);
   mocks.currentRemoteId.value = null;
   mocks.connectRemote.mockImplementation((remoteId: string) => {
     mocks.currentRemoteId.value = remoteId;
@@ -661,6 +685,21 @@ describe("guest join login", () => {
     expect(mocks.routerReplace).toHaveBeenCalledWith({ name: "guest" });
   });
 
+  it("signs in as soon as server info arrives without advancing the clock", async () => {
+    vi.useFakeTimers();
+    setLocation("?remote=1");
+    mocks.getStoredRemoteId.mockReturnValue("ABCDEFGH1234512345ABCDEFGH");
+    mocks.getToken.mockReturnValue("stored-token");
+    const info = mocks.serverInfo.value;
+    mocks.serverInfo.value = null;
+    mountLogin();
+    await flushPromises();
+    expect(mocks.authenticateWithToken).not.toHaveBeenCalled();
+    mocks.serverInfo.value = info;
+    await flushPromises();
+    expect(mocks.authenticateWithToken).toHaveBeenCalledWith("stored-token");
+  });
+
   it("keeps a pending remote join through an API recovery timeout", async () => {
     const remoteId = "ABCDEFGH1234512345ABCDEFGH";
     setLocation("?remote=1");
@@ -741,6 +780,272 @@ describe("guest join login", () => {
     expect(mocks.clearAuth).not.toHaveBeenCalled();
     expect(localStorage.getItem("ma_access_token")).toBe("admin-token");
     expect(localStorage.getItem("mass_remote_id")).toBe(regularRemoteId);
+  });
+});
+
+describe("dashboard viewer on the hosted app", () => {
+  const remoteId = "ABCDEFGH1234512345ABCDEFGH";
+  const localUrl = "http://192.168.1.10:8095";
+  const hosted = "https://app.music-assistant.io/stable";
+  let serverIds: number;
+  let loadsImages: boolean;
+
+  /** Answer or refuse each connection the way App.vue would. */
+  function mountViewer(answers: {
+    direct?: "connects" | Error | DOMException;
+    remote?: "connects" | Error;
+  }) {
+    const reply = (answer?: "connects" | Error) => {
+      if (answer === "connects") {
+        mocks.serverInfo.value = {
+          homeassistant_addon: false,
+          server_id: `server-${++serverIds}`,
+        };
+      } else if (answer) {
+        queueMicrotask(() =>
+          (
+            wrapper.vm as unknown as {
+              handleConnectionError: (error: unknown) => void;
+            }
+          ).handleConnectionError(answer),
+        );
+      }
+    };
+    const wrapper = mountLogin({
+      onLocalConnect: () => reply(answers.direct),
+      onConnected: () => reply(answers.remote),
+    });
+    return wrapper;
+  }
+
+  function exchangedCodes() {
+    return mocks.sendCommand.mock.calls.filter(
+      ([command]) => command === "auth/join_code/exchange",
+    );
+  }
+
+  beforeEach(() => {
+    serverIds = 0;
+    loadsImages = true;
+    mocks.serverInfo.value = null;
+    mocks.apiDisconnect.mockImplementation(() => {
+      mocks.serverInfo.value = null;
+    });
+    mocks.isDashboardViewer.mockImplementation(
+      () => sessionStorage.getItem("ma_guest_access_token") !== null,
+    );
+    mockSuccessfulGuest("dashboard_viewer");
+    vi.stubGlobal(
+      "Image",
+      class {
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        set src(_url: string) {
+          queueMicrotask(() =>
+            loadsImages ? this.onload?.() : this.onerror?.(),
+          );
+        }
+      },
+    );
+    vi.stubGlobal(
+      "RTCPeerConnection",
+      class {
+        createDataChannel() {}
+        createOffer = async () => ({});
+        setLocalDescription = async () => {};
+        close() {}
+      },
+    );
+  });
+
+  afterEach(() => {
+    mocks.apiDisconnect.mockReset();
+  });
+
+  it("connects directly and remembers both ways for a reload", async () => {
+    setLocation(
+      `?remote_id=${remoteId}&local_url=${encodeURIComponent(localUrl)}&dashboard=code1234&path=%2Fnow-playing`,
+      hosted,
+    );
+
+    const wrapper = mountViewer({ direct: "connects" });
+    await flushPromises();
+
+    expect(wrapper.emitted("local-connect")).toEqual([[localUrl]]);
+    expect(mocks.connectRemote).not.toHaveBeenCalled();
+    expect(wrapper.emitted("authenticated")).toHaveLength(1);
+    expect(mocks.routerReplace).toHaveBeenCalledWith("/now-playing");
+    expect(window.location.search).toBe("");
+    expect(sessionStorage.getItem("ma_guest_server_address")).toBe(localUrl);
+    expect(sessionStorage.getItem("ma_guest_remote_id")).toBe(remoteId);
+  });
+
+  it("waits for the service worker before the direct connection starts", async () => {
+    let ready!: () => void;
+    mocks.proxyEnsureReady.mockReturnValue(
+      new Promise<void>((resolve) => (ready = resolve)),
+    );
+    setLocation(`?local_url=${localUrl}&dashboard=code1234`, hosted);
+
+    const wrapper = mountViewer({ direct: "connects" });
+    await flushPromises();
+    expect(wrapper.emitted("local-connect")).toBeUndefined();
+
+    ready();
+    await flushPromises();
+    expect(wrapper.emitted("authenticated")).toHaveLength(1);
+  });
+
+  it("falls through to Remote Access from a clean state when images are blocked", async () => {
+    loadsImages = false;
+    setLocation(
+      `?remote_id=${remoteId}&local_url=${localUrl}&dashboard=code1234`,
+      hosted,
+    );
+
+    const wrapper = mountViewer({ direct: "connects", remote: "connects" });
+    await flushPromises();
+
+    expect(mocks.setBaseUrl).toHaveBeenCalledWith("");
+    expect(mocks.apiDisconnect.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.connectRemote.mock.invocationCallOrder[0],
+    );
+    expect(mocks.apiDisconnect).toHaveBeenCalledOnce();
+    expect(wrapper.emitted("authenticated")).toHaveLength(1);
+    expect(exchangedCodes()).toHaveLength(1);
+  });
+
+  it("shows what to do and why each way failed", async () => {
+    setLocation(
+      `?remote_id=${remoteId}&local_url=${localUrl}&dashboard=code1234`,
+      hosted,
+    );
+
+    const wrapper = mountViewer({
+      direct: new DOMException("insecure", "SecurityError"),
+      remote: new Error("Remote server not found"),
+    });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain(
+      "This display can't reach Music Assistant",
+    );
+    expect(wrapper.text()).toContain("starts with https://");
+    expect(wrapper.text()).not.toContain("Turn on Remote Access");
+    expect(wrapper.findAll("li").map((line) => line.text())).toEqual([
+      "Direct connection: blocked by this display",
+      "Remote Access: could not connect to your server",
+    ]);
+    expect(mocks.disconnectRemote).toHaveBeenCalledOnce();
+    expect(exchangedCodes()).toHaveLength(0);
+  });
+
+  it("suggests Remote Access when it isn't set up", async () => {
+    setLocation(`?local_url=${localUrl}&dashboard=code1234`, hosted);
+
+    const wrapper = mountViewer({ direct: new Error("WebSocket error") });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("Turn on Remote Access");
+    expect(wrapper.findAll("li").map((line) => line.text())).toEqual([
+      `Direct connection: no answer from ${localUrl}`,
+      "Remote Access: not set up",
+    ]);
+  });
+
+  it("does not try another way with a code the server refused", async () => {
+    mocks.sendCommand.mockResolvedValue({ success: false, error: "expired" });
+    setLocation(
+      `?remote_id=${remoteId}&local_url=${localUrl}&dashboard=code1234`,
+      hosted,
+    );
+
+    const wrapper = mountViewer({ direct: "connects", remote: "connects" });
+    await flushPromises();
+
+    expect(exchangedCodes()).toHaveLength(1);
+    expect(mocks.connectRemote).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain("Connection failed");
+    expect(wrapper.find("li").exists()).toBe(false);
+    expect(sessionStorage.getItem("ma_guest_server_address")).toBeNull();
+  });
+
+  it("stops when the user cancels", async () => {
+    setLocation(
+      `?remote_id=${remoteId}&local_url=${localUrl}&dashboard=code1234`,
+      hosted,
+    );
+    vi.useFakeTimers();
+    const wrapper = mountViewer({});
+    await vi.advanceTimersByTimeAsync(1000);
+
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "Cancel")!
+      .trigger("click");
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(mocks.connectRemote).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain("remotely");
+  });
+
+  it("uses Remote Access alone for a URL without a local address", async () => {
+    setLocation(`?remote_id=${remoteId}&dashboard=code1234`, hosted);
+
+    const wrapper = mountViewer({ remote: "connects" });
+    await flushPromises();
+
+    expect(wrapper.emitted("local-connect")).toBeUndefined();
+    expect(mocks.connectRemote).toHaveBeenCalledWith(remoteId, {
+      remember: false,
+    });
+    expect(wrapper.emitted("authenticated")).toHaveLength(1);
+    expect(sessionStorage.getItem("ma_guest_remote_id")).toBeNull();
+  });
+
+  it("keeps the same-origin way on a page the server itself serves", async () => {
+    setLocation("?dashboard=code1234&path=%2Fparty", localUrl);
+    mockHostedFrontend();
+
+    const wrapper = mountViewer({ direct: "connects" });
+    await flushPromises();
+
+    expect(wrapper.emitted("local-connect")).toEqual([[localUrl]]);
+    expect(wrapper.emitted("authenticated")).toHaveLength(1);
+    expect(mocks.proxyEnsureReady).not.toHaveBeenCalled();
+  });
+
+  describe("after a reload", () => {
+    beforeEach(() => {
+      sessionStorage.setItem("ma_guest_access_token", "guest-token");
+      sessionStorage.setItem("ma_guest_server_address", localUrl);
+      setLocation("", hosted);
+    });
+
+    it("comes back over the direct connection", async () => {
+      const wrapper = mountViewer({ direct: "connects" });
+      await flushPromises();
+
+      expect(wrapper.emitted("local-connect")).toEqual([[localUrl]]);
+      expect(mocks.authenticateWithToken).toHaveBeenCalledWith("guest-token");
+      expect(wrapper.emitted("authenticated")).toHaveLength(1);
+      expect(exchangedCodes()).toHaveLength(0);
+    });
+
+    it("falls back to Remote Access when the address stopped working", async () => {
+      sessionStorage.setItem("ma_guest_remote_id", remoteId);
+
+      const wrapper = mountViewer({
+        direct: new Error("WebSocket error"),
+        remote: "connects",
+      });
+      await flushPromises();
+
+      expect(mocks.connectRemote).toHaveBeenCalledWith(remoteId, {
+        remember: false,
+      });
+      expect(wrapper.emitted("authenticated")).toHaveLength(1);
+    });
   });
 });
 
@@ -922,6 +1227,36 @@ describe("connection state changes", () => {
     wrapper.unmount();
   });
 
+  it("does not call the first Home Assistant connection a reconnect", async () => {
+    setLocation("hassio_ingress/server/");
+    mockHostedFrontend();
+    mocks.serverInfo.value = {
+      homeassistant_addon: true,
+      server_id: "server-id",
+    };
+    mocks.getCurrentUserInfo.mockReturnValue(new Promise(() => {}));
+    const wrapper = mountLogin();
+    await flushPromises();
+
+    mocks.apiState.value = "connected";
+
+    await flushPromises();
+    expect(wrapper.text()).toContain("Authenticating...");
+    expect(wrapper.text()).not.toContain("Reconnecting");
+    wrapper.unmount();
+  });
+
+  it("shows the reconnecting screen when mounted into a live connection", async () => {
+    mockStandaloneFrontend();
+    mocks.apiState.value = "connected";
+
+    const wrapper = mountLogin();
+
+    await flushPromises();
+    expect(wrapper.text()).toContain("Reconnecting");
+    wrapper.unmount();
+  });
+
   it("keeps explaining an ended guest session while the connection churns", async () => {
     mockStandaloneFrontend();
     sessionStorage.setItem("ma_guest_session_ended", "party");
@@ -949,6 +1284,11 @@ describe("Home Assistant sign in", () => {
           : [],
       ),
     );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    window.name = "";
   });
 
   it("hides the button for a remote connection without an External URL", async () => {
@@ -985,6 +1325,35 @@ describe("Home Assistant sign in", () => {
     await flushPromises();
 
     expect(wrapper.text()).toContain("Sign in with Home Assistant");
+  });
+
+  it("redirects a framed app as Home Assistant's main window", async () => {
+    const authorizationUrl = "https://ha.example.com/auth/authorize?state=x";
+    vi.spyOn(window, "top", "get").mockReturnValue({} as Window);
+    let nameAtRedirect: string | undefined;
+    const replaceLocation = vi
+      .spyOn(window.location, "replace")
+      .mockImplementation(() => {
+        nameAtRedirect = window.name;
+      });
+    mocks.startAuthorization.mockResolvedValue({
+      authorization_url: authorizationUrl,
+    });
+    mockStandaloneFrontend();
+    const wrapper = mountLogin();
+    await flushPromises();
+    await wrapper.find("input").setValue("http://music-assistant.local:8095");
+    await wrapper.find("button").trigger("click");
+    await flushPromises();
+
+    await wrapper
+      .findAll("button")
+      .find((b) => b.text().includes("Sign in with Home Assistant"))!
+      .trigger("click");
+    await flushPromises();
+
+    expect(replaceLocation).toHaveBeenCalledWith(authorizationUrl);
+    expect(nameAtRedirect).toBe(HA_MAIN_WINDOW_NAME);
   });
 });
 
@@ -1090,7 +1459,7 @@ describe("OIDC sign in visibility", () => {
       mocks.startAuthorization
         .mockReturnValueOnce(first.promise)
         .mockReturnValueOnce(second.promise);
-      const wrapper = mountLogin(true);
+      const wrapper = mountLogin({}, true);
       await flushPromises();
 
       await wrapper

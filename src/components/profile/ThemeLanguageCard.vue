@@ -118,7 +118,7 @@ import {
   homeThemeSelect,
   saveHomeThemeEntry,
 } from "@/plugins/home-theme-settings";
-import { $t, i18n } from "@/plugins/i18n";
+import { $t, AVAILABLE_LOCALES } from "@/plugins/i18n";
 import { store } from "@/plugins/store";
 
 /**
@@ -155,7 +155,7 @@ const language = computed(
 const languageOptions = computed(
   () =>
     homeLanguageSelect.value?.options ||
-    [AUTO_LANGUAGE, ...i18n.global.availableLocales].map((value) => ({
+    [AUTO_LANGUAGE, ...AVAILABLE_LOCALES].map((value) => ({
       value,
       title: $t(`settings.language.options.${value}`, value),
     })),

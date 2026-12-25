@@ -614,6 +614,16 @@ export const routes: RouteRecordRaw[] = [
             meta: { requiresScope: Scope.QUEUES_CONTROL },
           },
           {
+            path: "profile/dashboards",
+            name: "profiledashboards",
+            component: () =>
+              import(
+                /* webpackChunkName: "profileinterface" */ "@/views/profile/InterfaceSettings.vue"
+              ),
+            props: { page: "dashboards" satisfies InterfaceSettingsPage },
+            meta: { requiresScope: Scope.USERS_INVITE },
+          },
+          {
             path: "profile/device",
             name: "profiledevice",
             component: () =>
@@ -892,6 +902,26 @@ export const routes: RouteRecordRaw[] = [
             meta: { requiresScope: Scope.CONFIG_PLAYERS_WRITE },
           },
           {
+            path: "editplayer/:playerId/room-correction",
+            name: "playerroomcorrection",
+            component: () =>
+              import(
+                /* webpackChunkName: "editdsp" */ "@/views/settings/PlayerRoomCorrection.vue"
+              ),
+            props: true,
+            meta: { requiresScope: Scope.CONFIG_PLAYERS_WRITE },
+          },
+          {
+            path: "editplayer/:playerId/room-correction/adjust",
+            name: "adjustplayersound",
+            component: () =>
+              import(
+                /* webpackChunkName: "editdsp" */ "@/views/settings/AdjustPlayerSound.vue"
+              ),
+            props: true,
+            meta: { requiresScope: Scope.CONFIG_PLAYERS_WRITE },
+          },
+          {
             path: "editplayer/:playerId/outputs",
             name: "editplayeroutputs",
             component: () =>
@@ -945,6 +975,16 @@ export const routes: RouteRecordRaw[] = [
             redirect: { name },
           })),
         ],
+      },
+      {
+        // a page a provider instance serves, shown in the app's frame; its
+        // path and query are the page's own
+        path: "/provider-page/:instanceId/:path(.*)*",
+        name: "provider-page",
+        component: () =>
+          import(
+            /* webpackChunkName: "provider-page" */ "@/views/ProviderPageView.vue"
+          ),
       },
       {
         path: ":pathMatch(.*)*",

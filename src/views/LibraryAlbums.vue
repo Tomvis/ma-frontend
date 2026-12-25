@@ -41,7 +41,6 @@ import {
 } from "@/helpers/criticalReception";
 import api from "@/plugins/api";
 import { ListingType, MediaType } from "@/plugins/api/interfaces";
-import { store } from "@/plugins/store";
 import { Disc3 } from "@lucide/vue";
 import { onBeforeUnmount, onMounted, ref } from "vue";
 
@@ -50,9 +49,7 @@ defineOptions({
 });
 
 const updateAvailable = ref<boolean>(false);
-const { total, setTotal, loadTotal } = useListingTotal(
-  store.libraryAlbumsCount,
-);
+const { total, setTotal, loadTotal } = useListingTotal();
 
 onMounted(() => {
   // The per-view MEDIA_ITEM_ADDED listener is intentionally gone: ItemsListing
@@ -97,21 +94,6 @@ const loadLetterIndex = function (params: LoadDataParams) {
 };
 
 const setTotals = async function (params: LoadDataParams) {
-  const crFilter = buildCriticalReceptionFilter(params);
-  // albumType/provider are arrays: an empty [] is truthy, so guard on length —
-  // otherwise clearing a filter back to [] defeats the cached-count fast path
-  // (and would send album_types: [] to the server every reload).
-  if (
-    !params.favoritesOnly &&
-    !params.albumType?.length &&
-    !params.provider?.length &&
-    !params.search &&
-    !params.genreIds &&
-    !crFilter
-  ) {
-    setTotal(store.libraryAlbumsCount);
-    return;
-  }
   // When provider filter is active, we can't get accurate count from the count endpoint
   // The total will be determined by the actual results returned
   if (params.provider && params.provider.length > 0) {

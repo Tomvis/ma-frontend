@@ -13,6 +13,8 @@ import {
 import { eventbus, type PlaylistDialogEvent } from "@/plugins/eventbus";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { album } from "../fixtures/album";
+import { artist } from "../fixtures/artist";
 import { playlist } from "../fixtures/playlist";
 import { providerMapping } from "../fixtures/providerMapping";
 import { queueItem } from "../fixtures/queueItem";
@@ -38,7 +40,10 @@ const { apiMock, authMock, storeMock } = vi.hoisted(() => ({
 
 vi.mock("@/plugins/api", () => ({ api: apiMock, default: apiMock }));
 vi.mock("@/plugins/auth", () => ({ authManager: authMock }));
-vi.mock("@/plugins/i18n", () => ({ $t: (key: string) => key }));
+vi.mock("@/plugins/i18n", () => ({
+  $t: (key: string, count?: number) =>
+    count === undefined ? key : `${key}:${count}`,
+}));
 vi.mock("@/plugins/store", () => ({ store: storeMock }));
 vi.mock("@/components/MediaItemThumb.vue", () => ({
   default: { name: "MediaItemThumb", template: "<div />" },
@@ -103,9 +108,12 @@ describe("AddToPlaylistDialog creating a playlist", () => {
       "builtin--1",
       [MediaType.TRACK],
     );
-    expect(apiMock.addPlaylistTracks).toHaveBeenCalledWith("42", [
-      "library://track/1",
-    ]);
+    expect(apiMock.addPlaylistTracks).toHaveBeenCalledWith(
+      "42",
+      ["library://track/1"],
+      undefined,
+      undefined,
+    );
     // both the name dialog and the sheet behind it are done
     expect(wrapper.find(".name-dialog").exists()).toBe(false);
     expect(wrapper.find(".playlist-sheet").exists()).toBe(false);
@@ -121,6 +129,56 @@ describe("AddToPlaylistDialog creating a playlist", () => {
 
     expect(apiMock.createPlaylist).not.toHaveBeenCalled();
     expect(wrapper.find(".name-dialog").exists()).toBe(true);
+  });
+});
+
+describe("AddToPlaylistDialog adding selected items", () => {
+  const items = [track({ item_id: "1" }), track({ item_id: "2" })];
+  const uris = items.map((item) => item.uri);
+
+  const addToRoadTrip = async (event: Partial<PlaylistDialogEvent>) => {
+    apiMock.getLibraryPlaylists.mockResolvedValue([
+      targetPlaylist("5", "Road trip", "Alice"),
+    ]);
+    const wrapper = await openSheet({ items, ...event });
+    await wrapper.get(".playlist-list button").trigger("click");
+  };
+
+  it("names the playlist they were picked from", async () => {
+    const parentItem = playlist({ item_id: "13" });
+    await addToRoadTrip({ parentItem });
+
+    expect(apiMock.addPlaylistTracks).toHaveBeenCalledWith(
+      "5",
+      uris,
+      parentItem.uri,
+      undefined,
+    );
+  });
+
+  it.each([
+    ["album", album({ item_id: "13" })],
+    ["artist", artist({ item_id: "13" })],
+  ])("names no source for items of an %s", async (_type, parentItem) => {
+    await addToRoadTrip({ parentItem });
+
+    expect(apiMock.addPlaylistTracks).toHaveBeenCalledWith(
+      "5",
+      uris,
+      undefined,
+      undefined,
+    );
+  });
+
+  it("tells how many greyed-out items were left out", async () => {
+    await addToRoadTrip({ unavailableCount: 3 });
+
+    expect(apiMock.addPlaylistTracks).toHaveBeenCalledWith(
+      "5",
+      uris,
+      undefined,
+      "playlist_unavailable_left_out:3",
+    );
   });
 });
 
@@ -185,10 +243,34 @@ describe("AddToPlaylistDialog adding a queue", () => {
     await wrapper.get(".playlist-list button").trigger("click");
 
     expect(wrapper.text()).not.toContain("add_queue_to_playlist");
-    expect(apiMock.addPlaylistTracks).toHaveBeenCalledWith("5", [
-      "library://track/1",
-    ]);
+    expect(apiMock.addPlaylistTracks).toHaveBeenCalledWith(
+      "5",
+      ["library://track/1"],
+      undefined,
+      undefined,
+    );
     expect(apiMock.queueCommandAddToPlaylist).not.toHaveBeenCalled();
+  });
+});
+
+describe("AddToPlaylistDialog with a large library", () => {
+  it("offers a playlist beyond the first page of the library", async () => {
+    // the server sends 500 rows unless asked otherwise
+    const serverDefaultLimit = 500;
+    const library = [
+      ...Array.from({ length: serverDefaultLimit }, (_, index) =>
+        playlist({ item_id: `ro-${index}`, is_editable: false }),
+      ),
+      targetPlaylist("501", "Road trip", ""),
+    ];
+    apiMock.getLibraryPlaylists.mockImplementation(
+      async (_favorite, _search, limit = serverDefaultLimit, offset = 0) =>
+        library.slice(offset, offset + limit),
+    );
+
+    const wrapper = await openSheet();
+
+    expect(rowTitles(wrapper)).toEqual(["Road trip", "new_playlist"]);
   });
 });
 
