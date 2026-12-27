@@ -1258,7 +1258,9 @@ describe("Home Assistant sign in", () => {
   beforeEach(() => {
     mocks.sendCommand.mockImplementation((command: string) =>
       Promise.resolve(
-        command === "auth/providers" ? [{ provider_id: "homeassistant" }] : [],
+        command === "auth/providers"
+          ? [{ provider_id: "builtin" }, { provider_id: "homeassistant" }]
+          : [],
       ),
     );
   });
@@ -1446,7 +1448,7 @@ describe("the sign-in method buttons", () => {
   });
 
   it("offers every method for a standalone server behind ingress", async () => {
-    mockMethods(pocketId, homeAssistant);
+    mockMethods(builtin, pocketId, homeAssistant);
     setLocation("hassio_ingress/server/");
     mockHostedFrontend();
 
@@ -1461,7 +1463,7 @@ describe("the sign-in method buttons", () => {
   });
 
   it("shows the spinner on the pressed button only", async () => {
-    mockMethods(homeAssistant, pocketId);
+    mockMethods(builtin, homeAssistant, pocketId);
     mocks.startAuthorization.mockReturnValue(new Promise(() => {}));
     const wrapper = await mountDirect();
     const [ha, other] = methodButtons(wrapper);
@@ -1483,7 +1485,7 @@ describe("the sign-in method buttons", () => {
   });
 
   it("keeps the spinner on the password button for a password sign-in", async () => {
-    mockMethods(homeAssistant);
+    mockMethods(builtin, homeAssistant);
     const wrapper = await mountDirect();
     await wrapper
       .find('input[placeholder="Enter your username"]')
@@ -1505,7 +1507,7 @@ describe("the sign-in method buttons", () => {
     const replaceLocation = vi
       .spyOn(window.location, "replace")
       .mockImplementation(() => {});
-    mockMethods(homeAssistant, pocketId);
+    mockMethods(builtin, homeAssistant, pocketId);
     mocks.startAuthorization.mockResolvedValue({
       authorization_url: "javascript:alert(1)",
     });
@@ -1563,7 +1565,10 @@ describe("a failed sign-in on the login form", () => {
     mocks.sendCommand.mockImplementation((command: string) =>
       Promise.resolve(
         command === "auth/providers"
-          ? [{ provider_id: "oidc--1", requires_redirect: true, name: "ID" }]
+          ? [
+              { provider_id: "builtin" },
+              { provider_id: "oidc--1", requires_redirect: true, name: "ID" },
+            ]
           : [],
       ),
     );
@@ -1656,7 +1661,10 @@ describe("a sign-in returned on a direct connection", () => {
     mocks.sendCommand.mockImplementation((command: string) =>
       Promise.resolve(
         command === "auth/providers"
-          ? [{ provider_id: "homeassistant", requires_redirect: true }]
+          ? [
+              { provider_id: "builtin" },
+              { provider_id: "homeassistant", requires_redirect: true },
+            ]
           : [],
       ),
     );
@@ -1884,6 +1892,7 @@ describe("Home Assistant sign in over Remote Access", () => {
       Promise.resolve(
         command === "auth/providers"
           ? [
+              { provider_id: "builtin" },
               {
                 provider_id: "homeassistant",
                 supports_remote_app: supportsRemoteApp,
