@@ -1,7 +1,6 @@
 import Login from "@/views/Login.vue";
-import OidcLoginButton from "@/components/OidcLoginButton.vue";
 import type { MusicAssistantApi } from "@/plugins/api";
-import { UserRole, type AuthorizationStart } from "@/plugins/api/interfaces";
+import { UserRole } from "@/plugins/api/interfaces";
 import {
   enableAutoUnmount,
   flushPromises,
@@ -17,7 +16,9 @@ import {
   type MockInstance,
   vi,
 } from "vitest";
+import SignInMethodButton from "@/components/login/SignInMethodButton.vue";
 import { HA_MAIN_WINDOW_NAME } from "@/helpers/embedded";
+import { takeReturnedLink } from "@/helpers/external_login";
 import { createCodeChallenge } from "@/helpers/pkce";
 import { user } from "../fixtures/user";
 
@@ -56,12 +57,6 @@ const mocks = vi.hoisted(() => ({
   setBaseUrl: vi.fn(),
   setToken: vi.fn(),
   startAuthorization: vi.fn<MusicAssistantApi["startAuthorization"]>(),
-  toastError: vi.fn(),
-  toastSuccess: vi.fn(),
-}));
-
-vi.mock("vue-sonner", () => ({
-  toast: { error: mocks.toastError, success: mocks.toastSuccess },
 }));
 
 vi.mock("@/plugins/api", async () => {
@@ -125,15 +120,21 @@ vi.mock("@/plugins/remote/http-proxy", () => ({
   httpProxyBridge: { ensureReady: mocks.proxyEnsureReady },
 }));
 
+vi.mock("@/plugins/i18n", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/plugins/i18n")>();
+  // the texts of a failed sign-in are the real ones
+  const $t = (key: string) =>
+    key.startsWith("login.sign_in_errors.") ? original.$t(key) : key;
+  return { ...original, $t };
+});
+
 vi.mock("vue-i18n", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("vue-i18n")>()),
+  ...(await importOriginal<object>()),
   useI18n: () => ({
     t: (
       _key: string,
-      ...args: [] | [string] | [Record<string, string | null>, string]
+      ...args: [string] | [Record<string, string | null>, string]
     ) => {
-      // fork: OidcLoginButton passes no fallback
-      if (args.length === 0) return _key;
       if (args.length === 1) return args[0];
       const [named, fallback] = args;
       return fallback.replace(/{(\w+)}/g, (_match, name) => `${named[name]}`);
@@ -196,53 +197,25 @@ class StorageMock implements Storage {
   }
 }
 
-const layoutStub = { template: "<div><slot /></div>" };
-const buttonStub = {
-  emits: ["click"],
-  template: '<button type="button" @click="$emit(\'click\')"><slot /></button>',
-};
-const textFieldStub = {
-  props: ["modelValue"],
-  emits: ["update:modelValue"],
-  template:
-    '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
-};
-
-function mountLogin(
-  attrs: Record<string, unknown> = {},
-  realOidcButton = false,
-): VueWrapper {
+function mountLogin(attrs: Record<string, unknown> = {}): VueWrapper {
   return mount(Login, {
     attrs,
     global: {
       mocks: {
         $t: (_key: string, fallback: string) => fallback,
       },
-      stubs: {
-        OidcLoginButton: realOidcButton
-          ? false
-          : {
-              props: ["provider"],
-              template: "<button>Sign in with {{ provider.name }}</button>",
-            },
-        VAlert: layoutStub,
-        VApp: layoutStub,
-        VBtn: buttonStub,
-        VCard: layoutStub,
-        VCardText: layoutStub,
-        VCardTitle: layoutStub,
-        VChip: layoutStub,
-        VCol: layoutStub,
-        VContainer: layoutStub,
-        VDialog: layoutStub,
-        VIcon: layoutStub,
-        VMain: layoutStub,
-        VProgressCircular: true,
-        VRow: layoutStub,
-        VTextField: textFieldStub,
-      },
     },
   });
+}
+
+function passwordError(wrapper: VueWrapper) {
+  const error = wrapper.find('[data-slot="field-error"]');
+  return error.exists() ? error.text() : undefined;
+}
+
+function signInError(wrapper: VueWrapper) {
+  const alert = wrapper.find('[data-testid="sign-in-error"]');
+  return alert.exists() ? alert.text() : undefined;
 }
 
 function setLocation(query: string, origin = "http://localhost:3000") {
@@ -541,7 +514,9 @@ describe("guest join login", () => {
 
     await flushPromises();
     expect(wrapper.text()).toContain("Couldn't join the party");
-    expect(wrapper.get(".text-h6").text()).toBe("Couldn't join the party");
+    expect(wrapper.get("[data-slot='login-status-title']").text()).toBe(
+      "Couldn't join the party",
+    );
     expect(wrapper.text()).toContain("Invalid or expired join code");
     expect(wrapper.text()).not.toContain("Connection Failed");
     expect(sessionStorage.getItem("ma_pending_join_code")).toBeNull();
@@ -568,7 +543,9 @@ describe("guest join login", () => {
 
     await flushPromises();
     expect(wrapper.text()).toContain("Couldn't join the party");
-    expect(wrapper.get(".text-h6").text()).toBe("Couldn't join the party");
+    expect(wrapper.get("[data-slot='login-status-title']").text()).toBe(
+      "Couldn't join the party",
+    );
     expect(wrapper.text()).toContain(
       "Too many failed attempts. Please try again in 120 seconds.",
     );
@@ -1281,9 +1258,7 @@ describe("Home Assistant sign in", () => {
   beforeEach(() => {
     mocks.sendCommand.mockImplementation((command: string) =>
       Promise.resolve(
-        command === "auth/providers"
-          ? [{ provider_id: "builtin" }, { provider_id: "homeassistant" }]
-          : [],
+        command === "auth/providers" ? [{ provider_id: "homeassistant" }] : [],
       ),
     );
   });
@@ -1359,165 +1334,534 @@ describe("Home Assistant sign in", () => {
   });
 });
 
-describe("OIDC sign in visibility", () => {
+describe("the sign-in method buttons", () => {
   const remoteId = "ABCDEFGH1234512345ABCDEFGH";
+  const builtin = {
+    provider_id: "builtin",
+    provider_type: "builtin",
+    requires_redirect: false,
+  };
+  const homeAssistant = {
+    provider_id: "homeassistant",
+    provider_type: "homeassistant",
+    requires_redirect: true,
+  };
+  const pocketId = {
+    provider_id: "oidc--abc123",
+    provider_type: "oidc",
+    requires_redirect: true,
+    supports_remote_app: true,
+    name: "Pocket ID",
+    icon: "pocket-id",
+  };
+
+  function mockMethods(...methods: object[]) {
+    mocks.sendCommand.mockImplementation((command: string) =>
+      Promise.resolve(command === "auth/providers" ? methods : []),
+    );
+  }
+
+  async function mountDirect() {
+    mockStandaloneFrontend();
+    const wrapper = mountLogin();
+    await flushPromises();
+    await wrapper.find("input").setValue("http://music-assistant.local:8095");
+    await wrapper.find("button").trigger("click");
+    await flushPromises();
+    return wrapper;
+  }
+
+  function methodButtons(wrapper: VueWrapper) {
+    return wrapper.findAllComponents(SignInMethodButton);
+  }
+
+  function labels(wrapper: VueWrapper) {
+    return methodButtons(wrapper).map((button) => button.text());
+  }
+
+  function passwordButton(wrapper: VueWrapper) {
+    return wrapper.findAll("button").find((b) => b.text() === "Sign In")!;
+  }
+
+  function passwordLoading(wrapper: VueWrapper) {
+    return passwordButton(wrapper).attributes("aria-busy") ?? "false";
+  }
 
   afterEach(() => {
-    mocks.startAuthorization.mockReset();
     vi.restoreAllMocks();
   });
 
-  beforeEach(() => {
-    mocks.sendCommand.mockImplementation((command: string) =>
-      Promise.resolve(
-        command === "auth/providers"
-          ? [
-              { provider_id: "builtin" },
-              { provider_id: "homeassistant" },
-              {
-                provider_id: "oidc",
-                name: "Authentik",
-                requires_redirect: true,
-              },
-            ]
-          : [],
-      ),
+  it("shows a button per method in the server's order", async () => {
+    mockMethods(builtin, pocketId, homeAssistant);
+
+    const wrapper = await mountDirect();
+
+    expect(labels(wrapper)).toEqual([
+      "Sign in with Pocket ID",
+      "Sign in with Home Assistant",
+    ]);
+    const [other, ha] = methodButtons(wrapper);
+    expect(other.find("svg").exists()).toBe(true);
+    expect(other.find("img").exists()).toBe(false);
+    expect(ha.find("img").exists()).toBe(true);
+  });
+
+  it("shows only Home Assistant when the server offers no other method", async () => {
+    mockMethods(builtin, homeAssistant);
+
+    const wrapper = await mountDirect();
+
+    expect(labels(wrapper)).toEqual(["Sign in with Home Assistant"]);
+  });
+
+  it("shows no button when the server only has passwords", async () => {
+    mockMethods(builtin);
+
+    const wrapper = await mountDirect();
+
+    expect(wrapper.text()).toContain("Username");
+    expect(labels(wrapper)).toEqual([]);
+  });
+
+  it("offers the methods that can return to the remote app over Remote Access", async () => {
+    mockMethods(
+      pocketId,
+      {
+        ...pocketId,
+        provider_id: "oidc--home",
+        name: "Home ID",
+        supports_remote_app: false,
+      },
+      { ...homeAssistant, supports_remote_app: true },
     );
-  });
+    setLocation(`?remote_id=${remoteId}`, "https://app.music-assistant.io");
 
-  it("offers OIDC alongside the existing local and Home Assistant sign-ins", async () => {
-    mockHostedFrontend();
     const wrapper = mountLogin();
-    await flushPromises();
 
-    expect(wrapper.text()).toContain("Sign in with Authentik");
-    expect(wrapper.text()).toContain("Sign in with Home Assistant");
-    expect(wrapper.text()).toContain("Username");
+    await flushPromises();
+    expect(labels(wrapper)).toEqual([
+      "Sign in with Pocket ID",
+      "Sign in with Home Assistant",
+    ]);
   });
 
-  it("hides the password form on an OIDC-only server (HW-250)", async () => {
-    mocks.sendCommand.mockImplementation((command: string) =>
-      Promise.resolve(
-        command === "auth/providers"
-          ? [
-              {
-                provider_id: "oidc",
-                name: "Authentik",
-                requires_redirect: true,
-              },
-            ]
-          : [],
-      ),
+  it("offers every method for a standalone server behind ingress", async () => {
+    mockMethods(pocketId, homeAssistant);
+    setLocation("hassio_ingress/server/");
+    mockHostedFrontend();
+
+    const wrapper = mountLogin();
+
+    await flushPromises();
+    expect(wrapper.text()).toContain("Username");
+    expect(labels(wrapper)).toEqual([
+      "Sign in with Pocket ID",
+      "Sign in with Home Assistant",
+    ]);
+  });
+
+  it("shows the spinner on the pressed button only", async () => {
+    mockMethods(homeAssistant, pocketId);
+    mocks.startAuthorization.mockReturnValue(new Promise(() => {}));
+    const wrapper = await mountDirect();
+    const [ha, other] = methodButtons(wrapper);
+
+    await other.trigger("click");
+
+    expect(mocks.startAuthorization).toHaveBeenCalledExactlyOnceWith(
+      "oidc--abc123",
+      window.location.href,
+      { code_challenge: expect.any(String), redirect_target: "server" },
     );
-    mockHostedFrontend();
-    const wrapper = mountLogin();
-    await flushPromises();
-
-    expect(wrapper.text()).toContain("Sign in with Authentik");
-    expect(wrapper.text()).not.toContain("Username");
-    expect(wrapper.find('input[type="password"]').exists()).toBe(false);
+    expect(other.attributes("aria-busy")).toBe("true");
+    expect(other.find("[role=status]").exists()).toBe(true);
+    expect(ha.attributes("aria-busy")).toBeUndefined();
+    expect(ha.find("[role=status]").exists()).toBe(false);
+    expect(ha.attributes("disabled")).toBeDefined();
+    expect(passwordLoading(wrapper)).toBe("false");
+    expect(passwordButton(wrapper).attributes("disabled")).toBeDefined();
   });
 
-  it("keeps the password form when the provider list is unavailable", async () => {
-    mocks.sendCommand.mockImplementation(() => Promise.resolve([]));
-    mockHostedFrontend();
-    const wrapper = mountLogin();
-    await flushPromises();
+  it("keeps the spinner on the password button for a password sign-in", async () => {
+    mockMethods(homeAssistant);
+    const wrapper = await mountDirect();
+    await wrapper
+      .find('input[placeholder="Enter your username"]')
+      .setValue("marcel");
+    await wrapper
+      .find('input[placeholder="Enter your password"]')
+      .setValue("secret");
 
-    expect(wrapper.text()).toContain("Username");
+    await passwordButton(wrapper).trigger("click");
+
+    const [ha] = methodButtons(wrapper);
+    expect(passwordLoading(wrapper)).toBe("true");
+    expect(ha.attributes("disabled")).toBeDefined();
+    expect(ha.attributes("aria-busy")).toBeUndefined();
   });
 
-  it("hides OIDC when a remote browser cannot reach the callback server", async () => {
-    setLocation(`?remote=1&remote_id=${remoteId}`);
-    const wrapper = mountLogin();
+  it("shows why an address was refused and enables the buttons again", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const replaceLocation = vi
+      .spyOn(window.location, "replace")
+      .mockImplementation(() => {});
+    mockMethods(homeAssistant, pocketId);
+    mocks.startAuthorization.mockResolvedValue({
+      authorization_url: "javascript:alert(1)",
+    });
+    const wrapper = await mountDirect();
+
+    await methodButtons(wrapper)[1].trigger("click");
+    await vi.waitFor(() => expect(mocks.startAuthorization).toHaveBeenCalled());
     await flushPromises();
 
-    expect(wrapper.text()).not.toContain("Sign in with Authentik");
-    expect(wrapper.text()).toContain("Username");
-  });
-
-  it("offers OIDC remotely when an External URL can serve the browser callback", async () => {
-    setLocation(`?remote=1&remote_id=${remoteId}`);
-    mocks.serverInfo.value = {
-      homeassistant_addon: false,
-      server_id: "server-id",
-      external_url: "https://music.example.com",
-    };
-    const wrapper = mountLogin();
-    await flushPromises();
-
-    expect(wrapper.text()).toContain("Sign in with Authentik");
-  });
-
-  it.each(["success", "failure"])(
-    "allows another sign-in after reconnecting and ignores the old request's %s",
-    async (outcome) => {
-      mockHostedFrontend();
-      const replace = vi
-        .spyOn(window.location, "replace")
-        .mockImplementation(() => {});
-      const first = Promise.withResolvers<AuthorizationStart>();
-      const second = Promise.withResolvers<AuthorizationStart>();
-      mocks.startAuthorization
-        .mockReturnValueOnce(first.promise)
-        .mockReturnValueOnce(second.promise);
-      const wrapper = mountLogin({}, true);
-      await flushPromises();
-
-      await wrapper
-        .getComponent(OidcLoginButton)
-        .get("button")
-        .trigger("click");
-      expect(
-        wrapper
-          .get('input[placeholder="Enter your username"]')
-          .attributes("disabled"),
-      ).toBeDefined();
-
-      mocks.apiState.value = "reconnecting";
-      await flushPromises();
-      expect(wrapper.findComponent(OidcLoginButton).exists()).toBe(false);
-
-      mocks.apiState.value = "auth_required";
-      await flushPromises();
-      await wrapper
-        .findAll("button")
-        .find((button) => button.text() === "Connect")!
-        .trigger("click");
-      await flushPromises();
-
-      const button = wrapper.getComponent(OidcLoginButton).get("button");
+    expect(replaceLocation).not.toHaveBeenCalled();
+    expect(signInError(wrapper)).toBe("Invalid response from server");
+    expect(passwordError(wrapper)).toBeUndefined();
+    for (const button of methodButtons(wrapper)) {
       expect(button.attributes("disabled")).toBeUndefined();
-      expect(
-        wrapper
-          .get('input[placeholder="Enter your username"]')
-          .attributes("disabled"),
-      ).toBeUndefined();
-      await button.trigger("click");
-      expect(mocks.startAuthorization).toHaveBeenCalledTimes(2);
+      expect(button.attributes("aria-busy")).toBeUndefined();
+    }
+  });
+});
 
-      if (outcome === "success") {
-        first.resolve({ authorization_url: "https://music.example/stale" });
-      } else {
-        first.reject(new Error("Old connection lost"));
+// fork (HW-250): the server leaves the password out while it is disabled
+describe("a server without password sign-in", () => {
+  const methods = (ids: string[]) =>
+    mocks.sendCommand.mockImplementation((command: string) =>
+      Promise.resolve(
+        command === "auth/providers"
+          ? ids.map((id) => ({
+              provider_id: id,
+              name: "Authentik",
+              requires_redirect: id !== "builtin",
+            }))
+          : [],
+      ),
+    );
+
+  it.each([
+    { ids: ["oidc"], password: false },
+    { ids: ["builtin", "oidc"], password: true },
+    // the list could not be read
+    { ids: [], password: true },
+  ])("offers the password with $ids: $password", async ({ ids, password }) => {
+    methods(ids);
+    mockHostedFrontend();
+    const wrapper = mountLogin();
+    await flushPromises();
+
+    expect(wrapper.find('input[type="password"]').exists()).toBe(password);
+    expect(wrapper.text().includes("Sign in with Authentik")).toBe(
+      ids.includes("oidc"),
+    );
+  });
+});
+
+describe("a failed sign-in on the login form", () => {
+  async function mountForm() {
+    mocks.sendCommand.mockImplementation((command: string) =>
+      Promise.resolve(
+        command === "auth/providers"
+          ? [{ provider_id: "oidc--1", requires_redirect: true, name: "ID" }]
+          : [],
+      ),
+    );
+    mocks.startAuthorization.mockResolvedValue({
+      authorization_url: null,
+      error: "Not available",
+    });
+    mockStandaloneFrontend();
+    const wrapper = mountLogin();
+    await flushPromises();
+    await wrapper.find("input").setValue("http://music-assistant.local:8095");
+    await wrapper.find("button").trigger("click");
+    await flushPromises();
+    return wrapper;
+  }
+
+  async function signInWithPassword(wrapper: VueWrapper) {
+    await wrapper
+      .find('input[placeholder="Enter your username"]')
+      .setValue("marcel");
+    await wrapper
+      .find('input[placeholder="Enter your password"]')
+      .setValue("wrong");
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "Sign In")!
+      .trigger("click");
+  }
+
+  async function refusePassword(wrapper: VueWrapper) {
+    await signInWithPassword(wrapper);
+    // App.vue signs in and hands back why that failed
+    (
+      wrapper.vm as unknown as {
+        handleAuthenticationError: (error: unknown) => void;
       }
-      await flushPromises();
+    ).handleAuthenticationError(new Error("Login failed"));
+    await flushPromises();
+  }
 
-      expect(replace).not.toHaveBeenCalled();
-      expect(mocks.toastSuccess).not.toHaveBeenCalled();
-      expect(mocks.toastError).not.toHaveBeenCalled();
-      expect(wrapper.text()).not.toContain("Old connection lost");
-      expect(button.attributes("disabled")).toBeDefined();
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
 
-      second.resolve({
-        authorization_url: "https://music.example/auth/oidc/start",
-      });
-      await flushPromises();
-      expect(replace).toHaveBeenCalledExactlyOnceWith(
-        "https://music.example/auth/oidc/start",
-      );
-    },
-  );
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("shows a wrong password at the password field", async () => {
+    const wrapper = await mountForm();
+
+    await refusePassword(wrapper);
+
+    expect(passwordError(wrapper)).toBe("Login failed");
+    expect(signInError(wrapper)).toBeUndefined();
+  });
+
+  it("only shows why the last sign-in failed", async () => {
+    const wrapper = await mountForm();
+    await refusePassword(wrapper);
+
+    await wrapper.findComponent(SignInMethodButton).trigger("click");
+    await vi.waitFor(() => expect(signInError(wrapper)).toBe("Not available"));
+    expect(passwordError(wrapper)).toBeUndefined();
+
+    await signInWithPassword(wrapper);
+    expect(signInError(wrapper)).toBeUndefined();
+  });
+});
+
+describe("a sign-in returned on a direct connection", () => {
+  const state = "the-state";
+  const verifier = "v".repeat(43);
+  const pendingKey = `ma.external_login.${state}`;
+  const signedInUser = user({ user_id: "oidc-user", username: "oidc-user" });
+
+  function savePending(overrides: object = {}) {
+    sessionStorage.setItem(
+      pendingKey,
+      JSON.stringify({
+        verifier,
+        returnPath: "/#/albums",
+        createdAt: Date.now(),
+        ...overrides,
+      }),
+    );
+  }
+
+  function mockHomeAssistant() {
+    mocks.sendCommand.mockImplementation((command: string) =>
+      Promise.resolve(
+        command === "auth/providers"
+          ? [{ provider_id: "homeassistant", requires_redirect: true }]
+          : [],
+      ),
+    );
+    mocks.startAuthorization.mockResolvedValue({
+      authorization_url: "https://ha.example.com/auth/authorize?state=x",
+      state,
+    });
+  }
+
+  async function startHomeAssistantSignIn() {
+    const replaceLocation = vi
+      .spyOn(window.location, "replace")
+      .mockImplementation(() => {});
+    const wrapper = mountLogin();
+    await flushPromises();
+    await wrapper.findComponent(SignInMethodButton).trigger("click");
+    await flushPromises();
+    expect(replaceLocation).toHaveBeenCalledOnce();
+    wrapper.unmount();
+  }
+
+  beforeEach(() => {
+    mockHostedFrontend();
+    mocks.authenticateWithToken.mockResolvedValue({ user: signedInUser });
+    mocks.exchangeAuthCode.mockResolvedValue({
+      success: true,
+      access_token: "oidc-token",
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("is completed on the server of the page, before the stored token", async () => {
+    localStorage.setItem("ma_access_token", "stored-token");
+    localStorage.setItem("mass_server_address", "http://other.local:8095");
+    savePending();
+    setLocation(`?code=the-code&state=${state}`);
+
+    const wrapper = mountLogin();
+
+    await flushPromises();
+    expect(wrapper.emitted("local-connect")).toEqual([
+      ["http://localhost:3000"],
+    ]);
+    expect(mocks.connectRemote).not.toHaveBeenCalled();
+    expect(mocks.exchangeAuthCode).toHaveBeenCalledExactlyOnceWith(
+      state,
+      "the-code",
+      verifier,
+    );
+    expect(mocks.authenticateWithToken).toHaveBeenCalledExactlyOnceWith(
+      "oidc-token",
+    );
+    expect(wrapper.emitted("authenticated")).toEqual([
+      [{ token: "oidc-token", user: signedInUser }],
+    ]);
+    expect(mocks.setToken).not.toHaveBeenCalled();
+    expect(mocks.routerReplace).toHaveBeenCalledExactlyOnceWith("/albums");
+    expect(window.location.href).toBe("http://localhost:3000/#/albums");
+  });
+
+  it("is left for the page it was started on when it links an account", async () => {
+    mocks.getToken.mockReturnValue("stored-token");
+    savePending({
+      purpose: "link",
+      returnPath: "/#/settings/profile/security",
+    });
+    setLocation(`?code=the-code&state=${state}`);
+
+    const wrapper = mountLogin();
+
+    await flushPromises();
+    // the app is signed in again with its own token
+    expect(mocks.authenticateWithToken).toHaveBeenCalledExactlyOnceWith(
+      "stored-token",
+    );
+    expect(wrapper.emitted("authenticated")).toHaveLength(1);
+    expect(mocks.exchangeAuthCode).not.toHaveBeenCalled();
+    expect(mocks.setToken).not.toHaveBeenCalled();
+    expect(mocks.routerReplace).toHaveBeenCalledExactlyOnceWith(
+      "/settings/profile/security",
+    );
+    expect(takeReturnedLink()).toMatchObject({ state, code: "the-code" });
+  });
+
+  it("signs in with Home Assistant and goes back to the page it was started on", async () => {
+    mockHomeAssistant();
+    setLocation("#/albums");
+
+    await startHomeAssistantSignIn();
+    setLocation(`?code=the-code&state=${state}`);
+    const wrapper = mountLogin();
+
+    await flushPromises();
+    expect(mocks.startAuthorization).toHaveBeenCalledExactlyOnceWith(
+      "homeassistant",
+      "http://localhost:3000/",
+      { code_challenge: expect.any(String), redirect_target: "server" },
+    );
+    const [, , challenge] = mocks.startAuthorization.mock.calls[0];
+    const [, , sentVerifier] = mocks.exchangeAuthCode.mock.calls[0];
+    expect(createCodeChallenge(sentVerifier)).toBe(challenge!.code_challenge);
+    expect(wrapper.emitted("authenticated")).toEqual([
+      [{ token: "oidc-token", user: signedInUser }],
+    ]);
+    expect(mocks.setToken).not.toHaveBeenCalled();
+    expect(mocks.routerReplace).toHaveBeenCalledExactlyOnceWith("/albums");
+    expect(window.location.href).toBe("http://localhost:3000/#/albums");
+  });
+
+  it("shows why Home Assistant refused it and offers the button again", async () => {
+    mockHomeAssistant();
+    await startHomeAssistantSignIn();
+    setLocation(
+      `?error=idp_refused&error_description=Not+allowed&state=${state}`,
+    );
+
+    const wrapper = mountLogin();
+
+    await flushPromises();
+    expect(mocks.exchangeAuthCode).not.toHaveBeenCalled();
+    expect(signInError(wrapper)).toBe(
+      "The sign-in was cancelled or refused at the identity provider.",
+    );
+    const button = wrapper.findComponent(SignInMethodButton);
+    expect(button.text()).toBe("Sign in with Home Assistant");
+    expect(button.attributes("disabled")).toBeUndefined();
+  });
+
+  it("is completed on the last used server when none serves the page", async () => {
+    mockStandaloneFrontend();
+    localStorage.setItem("mass_server_address", "http://other.local:8095");
+    savePending();
+    setLocation(`?code=the-code&state=${state}`);
+
+    const wrapper = mountLogin();
+
+    await flushPromises();
+    expect(wrapper.emitted("local-connect")).toEqual([
+      ["http://other.local:8095"],
+    ]);
+    expect(wrapper.emitted("authenticated")).toHaveLength(1);
+  });
+
+  it("shows why it was refused on the login form", async () => {
+    savePending();
+    setLocation(
+      `?error=idp_refused&error_description=Not+allowed&state=${state}`,
+    );
+
+    const wrapper = mountLogin();
+
+    await flushPromises();
+    expect(mocks.exchangeAuthCode).not.toHaveBeenCalled();
+    expect(signInError(wrapper)).toBe(
+      "The sign-in was cancelled or refused at the identity provider.",
+    );
+    expect(passwordError(wrapper)).toBeUndefined();
+    expect(window.location.search).toBe("");
+  });
+
+  it.each([
+    { reason: "this browser didn't start", createdAt: null },
+    { reason: "has expired", createdAt: Date.now() - 11 * 60 * 1000 },
+  ])("is ignored when it $reason", async ({ createdAt }) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    if (createdAt) savePending({ createdAt });
+    setLocation(`?code=the-code-of-a-sign-in&state=${state}`);
+
+    const wrapper = mountLogin();
+
+    await flushPromises();
+    expect(mocks.exchangeAuthCode).not.toHaveBeenCalled();
+    expect(mocks.setToken).not.toHaveBeenCalled();
+    expect(wrapper.emitted("authenticated")).toBeUndefined();
+    expect(wrapper.text()).toContain("Username");
+    expect(window.location.search).toBe("");
+  });
+
+  it("leaves an ended guest session alone when this browser didn't start it", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    sessionStorage.setItem("ma_guest_session_ended", "party");
+    setLocation(`?code=the-code-of-a-sign-in&state=${state}`);
+
+    const wrapper = mountLogin();
+
+    await flushPromises();
+    expect(wrapper.text()).toContain("Your party session has ended");
+    expect(sessionStorage.getItem("ma_guest_session_ended")).toBe("party");
+    expect(wrapper.emitted("local-connect")).toBeUndefined();
+    expect(mocks.exchangeAuthCode).not.toHaveBeenCalled();
+  });
+
+  it("still takes a code without a state for the login token", async () => {
+    setLocation("?code=the-login-token");
+
+    const wrapper = mountLogin();
+
+    await flushPromises();
+    expect(mocks.setToken).toHaveBeenCalledExactlyOnceWith("the-login-token");
+    expect(mocks.exchangeAuthCode).not.toHaveBeenCalled();
+    expect(wrapper.emitted("authenticated")).toHaveLength(1);
+  });
 });
 
 describe("Home Assistant sign in over Remote Access", () => {
@@ -1540,7 +1884,6 @@ describe("Home Assistant sign in over Remote Access", () => {
       Promise.resolve(
         command === "auth/providers"
           ? [
-              { provider_id: "builtin" },
               {
                 provider_id: "homeassistant",
                 supports_remote_app: supportsRemoteApp,
@@ -1551,7 +1894,7 @@ describe("Home Assistant sign in over Remote Access", () => {
     );
   }
 
-  function savePending() {
+  function savePending(overrides: object = {}) {
     sessionStorage.setItem(
       pendingKey,
       JSON.stringify({
@@ -1559,6 +1902,7 @@ describe("Home Assistant sign in over Remote Access", () => {
         remoteId,
         returnPath: "/",
         createdAt: Date.now(),
+        ...overrides,
       }),
     );
   }
@@ -1568,15 +1912,7 @@ describe("Home Assistant sign in over Remote Access", () => {
       .findAll("button")
       .find((b) => b.text().includes("Sign in with Home Assistant"));
     await button!.trigger("click");
-    // the challenge comes from crypto.subtle, which flushPromises doesn't wait for
-    await vi.waitFor(() => expect(mocks.startAuthorization).toHaveBeenCalled());
     await flushPromises();
-  }
-
-  function passwordError(wrapper: VueWrapper) {
-    return wrapper
-      .find('input[placeholder="Enter your password"]')
-      .attributes("error-messages");
   }
 
   beforeEach(() => {
@@ -1632,7 +1968,10 @@ describe("Home Assistant sign in over Remote Access", () => {
     expect(mocks.startAuthorization).toHaveBeenCalledWith(
       "homeassistant",
       `${portal}/`,
-      await createCodeChallenge(pending.verifier),
+      {
+        code_challenge: createCodeChallenge(pending.verifier),
+        redirect_target: "app",
+      },
     );
     expect(replaceLocation).toHaveBeenCalledWith(authorizationUrl);
   });
@@ -1748,9 +2087,10 @@ describe("Home Assistant sign in over Remote Access", () => {
     await flushPromises();
     expect(wrapper.emitted("authenticated")).toBeUndefined();
     expect(wrapper.text()).toContain("Sign in with Home Assistant");
-    expect(passwordError(wrapper)).toBe(
-      "This sign-in is invalid or has expired",
+    expect(signInError(wrapper)).toBe(
+      "This sign-in has expired or was already used. Please sign in again.",
     );
+    expect(passwordError(wrapper)).toBeUndefined();
   });
 
   it("shows why Home Assistant refused the sign-in", async () => {
@@ -1766,7 +2106,21 @@ describe("Home Assistant sign in over Remote Access", () => {
     await flushPromises();
     expect(mocks.connectRemote).toHaveBeenCalledExactlyOnceWith(remoteId);
     expect(mocks.exchangeAuthCode).not.toHaveBeenCalled();
-    expect(passwordError(wrapper)).toBe("Not allowed");
+    expect(signInError(wrapper)).toBe("Not allowed");
+    expect(passwordError(wrapper)).toBeUndefined();
+  });
+
+  it("shows a sentence when a refused sign-in has no description", async () => {
+    mockProviders(true);
+    savePending();
+    setLocation(`?error=access_denied&state=${state}`, portal);
+
+    const wrapper = mountLogin();
+
+    await flushPromises();
+    expect(signInError(wrapper)).toBe(
+      "The sign-in was cancelled or refused at the identity provider.",
+    );
   });
 
   it("shows the connection error when the server can't be reached", async () => {
@@ -1806,6 +2160,29 @@ describe("Home Assistant sign in over Remote Access", () => {
       haCode,
       verifier,
     );
+  });
+
+  it("leaves a link handed over from another tab for the page it was started on", async () => {
+    mockProviders(true);
+    setLocation(`?remote_id=${remoteId}`, portal);
+    const wrapper = mountLogin();
+    await flushPromises();
+    savePending({ purpose: "link" });
+
+    const callbackPage = new BroadcastChannel("ma-external-login");
+    callbackPage.postMessage({
+      type: "ma-external-login",
+      state,
+      code: haCode,
+    });
+    await vi.waitFor(() =>
+      expect(sessionStorage.getItem(pendingKey)).toBeNull(),
+    );
+    callbackPage.close();
+
+    expect(takeReturnedLink()).toMatchObject({ state, code: haCode });
+    expect(mocks.exchangeAuthCode).not.toHaveBeenCalled();
+    expect(wrapper.emitted("authenticated")).toBeUndefined();
   });
 
   it("leaves another server before completing a sign-in handed over for its own", async () => {

@@ -1,10 +1,12 @@
 import {
   canReturnExternalLogin,
   getExternalLoginReturnPath,
+  keepReturnedLink,
   listenForExternalLogin,
   type PendingExternalLogin,
   savePendingExternalLogin,
   takeExternalLoginReturn,
+  takeReturnedLink,
 } from "./external_login";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -101,14 +103,40 @@ describe("takeExternalLoginReturn", () => {
     expect(takeExternalLoginReturn()).toBeNull();
   });
 
-  it("returns the error description of a refused sign-in", () => {
+  it("returns why a sign-in was refused", () => {
     savePendingExternalLogin(STATE, pending());
     setLocation(
       `/?error=access_denied&error_description=Not+allowed&state=${STATE}`,
     );
 
-    expect(takeExternalLoginReturn()).toMatchObject({ error: "Not allowed" });
+    expect(takeExternalLoginReturn()).toEqual({
+      state: STATE,
+      pending: pending(),
+      error: "access_denied",
+      errorDescription: "Not allowed",
+    });
     expect(window.location.search).toBe("");
+  });
+
+  it("leaves out the description of a refusal that has none", () => {
+    savePendingExternalLogin(STATE, pending());
+    setLocation(`/?error=access_denied&state=${STATE}`);
+
+    expect(takeExternalLoginReturn()).toEqual({
+      state: STATE,
+      pending: pending(),
+      error: "access_denied",
+    });
+  });
+
+  it("returns a sign-in on a direct connection, which has no remote ID", () => {
+    savePendingExternalLogin(STATE, pending({ remoteId: undefined }));
+    setLocation(`/?code=the-code&state=${STATE}`);
+
+    const result = takeExternalLoginReturn();
+
+    expect(result).toMatchObject({ code: "the-code" });
+    expect(result!.pending.remoteId).toBeUndefined();
   });
 
   it("uses the localStorage mirror for a sign-in from another tab", () => {
@@ -142,6 +170,20 @@ describe("takeExternalLoginReturn", () => {
 
     expect(takeExternalLoginReturn()).toBeNull();
     expect(window.location.search).toBe("?code=legacy-token");
+  });
+});
+
+describe("takeReturnedLink", () => {
+  it("returns the link that was kept, once", () => {
+    const result = {
+      state: STATE,
+      pending: pending({ purpose: "link" }),
+      code: "the-code",
+    };
+    keepReturnedLink(result);
+
+    expect(takeReturnedLink()).toEqual(result);
+    expect(takeReturnedLink()).toBeNull();
   });
 });
 

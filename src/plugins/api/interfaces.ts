@@ -699,6 +699,7 @@ export enum ProviderType {
   METADATA = "metadata",
   PLUGIN = "plugin",
   AUDIO_ANALYSIS = "audio_analysis",
+  AUTH = "auth",
 }
 
 export enum ConfigEntryType {
@@ -1625,12 +1626,12 @@ export enum RecommendationFolderType {
 }
 
 export enum ArtistEntityType {
-  PERSON = "Person",
-  GROUP = "Group",
-  ORCHESTRA = "Orchestra",
-  CHOIR = "Choir",
-  CHARACTER = "Character",
-  OTHER = "Other",
+  PERSON = "person",
+  GROUP = "group",
+  ORCHESTRA = "orchestra",
+  CHOIR = "choir",
+  CHARACTER = "character",
+  OTHER = "other",
 }
 
 export interface LifeSpan {
@@ -2485,7 +2486,7 @@ export enum Scope {
 
 export enum AuthProviderType {
   BUILTIN = "builtin",
-  OAUTH_HOMEASSISTANT = "oauth_homeassistant",
+  HOME_ASSISTANT = "homeassistant",
   OIDC = "oidc",
 }
 
@@ -2498,11 +2499,18 @@ export interface User {
   created_at: string;
   display_name: string | null;
   avatar_url: string | null;
+  // email: only an administrator sets it
+  email?: string | null;
   preferences: Record<string, unknown>;
   // provider_filter: the music sources the user may use, derived by the server
   // from the access records of the sources (read-only)
   provider_filter: string[];
   player_filter: string[];
+  // has_password: read it with userHasPassword(), a server may leave it out
+  has_password?: boolean;
+  // login_methods: "password" and the provider_id of each linked sign-in that
+  // works right now; only filled in the user listing
+  login_methods?: string[];
   // Use authManager.isPartyGuest() to check for party sessions.
 }
 
@@ -2534,6 +2542,24 @@ export interface AuthToken {
   is_long_lived: boolean;
 }
 
+/** An account at an identity provider, or at Home Assistant, that a user signs in with. */
+export interface UserIdentity {
+  identity_id: string;
+  user_id: string;
+  provider_type: AuthProviderType;
+  // the provider_id of its sign-in method
+  provider_id: string;
+  provider_name: string;
+  issuer: string;
+  // the profile the identity provider gave at the last sign-in
+  email: string | null;
+  email_verified: boolean;
+  display_name: string | null;
+  created_at: string;
+  // null until the first sign-in after linking, and always for Home Assistant
+  last_login_at: string | null;
+}
+
 export interface AuthProvider {
   provider_id: string;
   provider_type: AuthProviderType;
@@ -2541,6 +2567,20 @@ export interface AuthProvider {
   name?: string;
   // whether a sign-in can return to the remote app; servers before schema 87 omit it
   supports_remote_app?: boolean;
+  // the name and icon of the method; the username and password method has neither
+  name?: string;
+  icon?: string;
+}
+
+/** The PKCE challenge of a sign-in that the app completes itself. */
+export interface AuthorizationChallenge {
+  // the S256 challenge of the app's code verifier
+  code_challenge: string;
+  // where the browser returns to: the return URL ("server"), or the remote app
+  // ("app"), which is only accepted over Remote Access
+  redirect_target: "server" | "app";
+  // links the account to the signed-in user instead of signing a user in
+  purpose?: "link";
 }
 
 export interface AuthorizationStart {
@@ -2550,10 +2590,12 @@ export interface AuthorizationStart {
   state?: string;
   expires_at?: string;
   error?: string;
+  translation_key?: string;
 }
 
 export interface AuthExchangeResult {
   success: boolean;
+  // absent when the sign-in was started to link an account
   access_token?: string;
   error?: string;
   translation_key?: string;
@@ -2618,6 +2660,23 @@ export interface AIEngineUsage {
   follows_default: boolean;
   // the uid of the selected engine, null when it selects no available engine
   engine: string | null;
+}
+
+/** The AI search of the current user. */
+export interface AISearchInfo {
+  // the name of the AI engine that the typed text is sent to
+  engine_name: string;
+  // the media types it can suggest
+  media_types: MediaType[];
+}
+
+/** A concrete search the AI made of the typed text. */
+export interface AISearchSuggestion {
+  media_type: MediaType;
+  name: string;
+  artist: string | null;
+  // the text to search for
+  search_query: string;
 }
 
 // Remote Access interfaces

@@ -1,8 +1,9 @@
 /**
- * Pending sign-ins with an external identity provider that return to the app
- * through the app.music-assistant.io callback page.
+ * Pending sign-ins with an external identity provider that the app completes
+ * itself. Over Remote Access they return through the app.music-assistant.io
+ * callback page, on a direct connection the server returns them to the app.
  *
- * The key, the channel and the message shapes are shared with that page
+ * The key, the channel and the message shapes are shared with the callback page
  * (music-assistant/app.music-assistant.io, public/auth/callback/index.html).
  */
 
@@ -15,16 +16,29 @@ const CALLBACK_PARAMS = ["code", "state", "error", "error_description"];
 
 export interface PendingExternalLogin {
   verifier: string;
-  remoteId: string;
-  // same-origin path (with query and hash) the callback page returns to
+  // the server it was started on over Remote Access; absent on a direct connection
+  remoteId?: string;
+  // same-origin path (with query and hash) to come back to
   returnPath: string;
   createdAt: number;
+  // links the account to the signed-in user; absent when it signs a user in
+  purpose?: "link";
+}
+
+export interface ExternalLoginError {
+  // the key of the reason: one of the server, or the OAuth error of the provider
+  error: string;
+  // the reason in the words of who refused it; absent when none was given
+  errorDescription?: string;
 }
 
 export type ExternalLoginResult = {
   state: string;
   pending: PendingExternalLogin;
-} & ({ code: string } | { error: string });
+} & ({ code: string } | ExternalLoginError);
+
+// a returned link, from the start of the app until its page is on screen
+let returnedLink: ExternalLoginResult | null = null;
 
 /**
  * Return whether a sign-in can return to this app through the callback page.
@@ -93,7 +107,8 @@ export function takeExternalLoginReturn(): ExternalLoginResult | null {
     state,
     pending,
     params.get("code"),
-    params.get("error_description") || params.get("error"),
+    params.get("error"),
+    params.get("error_description"),
   );
 }
 
@@ -120,15 +135,32 @@ export function listenForExternalLogin(
       data.state,
       pending,
       typeof data.code === "string" ? data.code : null,
-      typeof data.error_description === "string" && data.error_description
+      typeof data.error === "string" ? data.error : null,
+      typeof data.error_description === "string"
         ? data.error_description
-        : typeof data.error === "string"
-          ? data.error
-          : null,
+        : null,
     );
     if (result) onResult(result);
   };
   return () => channel.close();
+}
+
+/**
+ * Keep a returned link until the page that completes it takes it.
+ *
+ * :param result: The returned sign-in, which was started to link an account.
+ */
+export function keepReturnedLink(result: ExternalLoginResult): void {
+  returnedLink = result;
+}
+
+/**
+ * Take the link that returned to this app, if any.
+ */
+export function takeReturnedLink(): ExternalLoginResult | null {
+  const result = returnedLink;
+  returnedLink = null;
+  return result;
 }
 
 function toResult(
@@ -136,10 +168,16 @@ function toResult(
   pending: PendingExternalLogin,
   code: string | null,
   error: string | null,
+  errorDescription: string | null,
 ): ExternalLoginResult | null {
   if (code) return { state, pending, code };
-  if (error) return { state, pending, error };
-  return null;
+  if (!error) return null;
+  return {
+    state,
+    pending,
+    error,
+    errorDescription: errorDescription || undefined,
+  };
 }
 
 function takePending(
@@ -159,7 +197,8 @@ function readPending(
   try {
     const pending = JSON.parse(storage.getItem(key) ?? "null");
     return typeof pending?.verifier === "string" &&
-      typeof pending.remoteId === "string" &&
+      ["string", "undefined"].includes(typeof pending.remoteId) &&
+      typeof pending.returnPath === "string" &&
       typeof pending.createdAt === "number"
       ? pending
       : null;
