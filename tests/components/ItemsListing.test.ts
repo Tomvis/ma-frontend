@@ -2338,6 +2338,8 @@ describe("ItemsListing restore state", () => {
     mockGetLibraryGenres.mockResolvedValue([]);
     mockSubscribeMulti.mockReset();
     mockSubscribeMulti.mockImplementation(events.subscribeMulti);
+    mockSubscribe.mockReset();
+    mockSubscribe.mockImplementation(events.subscribe);
     store.prevState = undefined;
     store.currentUser = undefined;
     routerHistoryState.forward = null;
@@ -2413,6 +2415,58 @@ describe("ItemsListing restore state", () => {
     // the previous albums are restored without hitting the loader again
     expect(loadItems).not.toHaveBeenCalled();
     expect(shownItems(listing).map((item) => item.uri)).toEqual([cached.uri]);
+  });
+
+  /** Sends a media item event to everything that is subscribed. */
+  function emitMediaItemEvent(event: EventType, object_id: string, data = {}) {
+    for (const listener of events.listeners) {
+      (listener as (evt: EventMessage) => void)({ event, object_id, data });
+    }
+  }
+
+  it("shows what changed on another page while it was closed", async () => {
+    const parent = artist({ item_id: "1" });
+    const renamed = album({ item_id: "a1" });
+    const removed = album({ item_id: "a2" });
+    await cacheArtistAlbums(parent, [renamed, removed]);
+
+    emitMediaItemEvent(EventType.MEDIA_ITEM_UPDATED, renamed.uri, {
+      ...renamed,
+      name: "New name",
+    });
+    emitMediaItemEvent(EventType.MEDIA_ITEM_DELETED, removed.uri);
+    const listing = mountArtistAlbums(parent, vi.fn<LoadItemsFn>());
+    await flushPromises();
+
+    expect(rows(listing).map((item) => item.name)).toEqual(["New name"]);
+  });
+
+  it("follows the rows of one closed listing at most", async () => {
+    const parent = artist({ item_id: "1" });
+    await cacheArtistAlbums(parent, [album({ item_id: "a1" })]);
+    const whileClosed = events.listeners.length;
+
+    // back to it and away again, then on to another artist
+    await cacheArtistAlbums(parent, []);
+    expect(events.listeners).toHaveLength(whileClosed);
+    await cacheArtistAlbums(artist({ item_id: "2" }), []);
+    expect(events.listeners).toHaveLength(whileClosed);
+  });
+
+  it("hands the rows over to the listing that restores them", async () => {
+    const parent = artist({ item_id: "1" });
+    const fresh = mountArtistAlbums(
+      parent,
+      vi.fn<LoadPagedData>().mockResolvedValue([album({ item_id: "a1" })]),
+    );
+    await flushPromises();
+    const whileOpen = events.listeners.length;
+    fresh.unmount();
+
+    mountArtistAlbums(parent, vi.fn<LoadItemsFn>());
+    await flushPromises();
+
+    expect(events.listeners).toHaveLength(whileOpen);
   });
 
   it("reloads instead of showing another artist's cached albums", async () => {

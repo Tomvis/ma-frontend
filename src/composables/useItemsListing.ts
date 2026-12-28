@@ -59,6 +59,8 @@ export interface StoredState {
   carried: boolean;
   scrollPos: number;
   pagedItems: MediaItemType[];
+  // ends the updates that keep pagedItems current while no listing shows them
+  stopUpdates: () => void;
   // the listing row of the first item in pagedItems
   baseOffset: number;
   allItemsReceived: boolean;

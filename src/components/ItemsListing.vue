@@ -513,11 +513,6 @@ import type {
 import { useTrackTableColumns } from "@/composables/useTrackTableColumns";
 import { SEARCHABLE_MEDIA_TYPES } from "@/composables/useProgressiveSearch";
 import { useUserPreferences } from "@/composables/userPreferences";
-import {
-  keepOwnFavorite,
-  setFavoriteState,
-  subscribeOwnFavorites,
-} from "@/helpers/favorites";
 import { handleMenuBtnClick } from "@/helpers/media_item_actions";
 import { selectionRange } from "@/helpers/selection_range";
 import { listsPlaylistFromStart } from "@/helpers/playlist_reorder";
@@ -529,19 +524,17 @@ import {
   PANEL_ACTIONS_MIN_WIDTH,
 } from "@/helpers/grid_size";
 import { activeFilterCount, clearedFilters } from "@/helpers/listing_filters";
+import { subscribeListingUpdates } from "@/helpers/listing_updates";
 import { returnedByHistory } from "@/helpers/navigation";
 import { panelViewItemResponsive, scrollElement } from "@/helpers/utils";
 import { api } from "@/plugins/api";
 import {
   isExternalItem,
   itemIsAvailable,
-  itemSupportsPlayLog,
   providerServiceName,
 } from "@/plugins/api/helpers";
 import {
   ArtistType,
-  EventMessage,
-  EventType,
   ItemMapping,
   MediaItemTypeOrItemMapping,
   MediaType,
@@ -2427,6 +2420,7 @@ onBeforeUnmount(() => {
 if (props.restoreState) {
   // handle restore state
   onBeforeUnmount(() => {
+    store.prevState?.stopUpdates();
     // rows of a move that is still saving may not be the order it ends with
     if (loading.value || loadError.value || reorderSaving.value) {
       store.prevState = undefined;
@@ -2435,12 +2429,15 @@ if (props.restoreState) {
     const key = props.path || props.itemtype;
     const el = document.querySelector(".content-section");
 
+    const items = pagedItems.value;
     store.prevState = {
       path: key,
       parentUri: props.parentItem?.uri,
       carried: carriesFilters(),
       scrollPos: el?.scrollTop || 0,
-      pagedItems: pagedItems.value,
+      pagedItems: items,
+      // an item can change on the page opened next, before going back
+      stopUpdates: subscribeListingUpdates(() => items),
       baseOffset: baseOffset.value,
       allItemsReceived: allItemsReceived.value,
       count: listingCount.value,
@@ -2613,8 +2610,7 @@ const loadGenreOptions = async () => {
   }
 };
 
-let _unsubscribeMediaEvents: (() => void) | undefined;
-let _unsubscribeFavorites: (() => void) | undefined;
+let _unsubscribeUpdates: (() => void) | undefined;
 
 const clearSelection = () => {
   selectedItems.value = [];
@@ -2633,8 +2629,7 @@ const allSelected = computed(
 
 onBeforeUnmount(() => {
   eventbus.off("clearSelection", clearSelection);
-  _unsubscribeMediaEvents?.();
-  _unsubscribeFavorites?.();
+  _unsubscribeUpdates?.();
 });
 
 onMounted(async () => {
@@ -2720,51 +2715,10 @@ onMounted(async () => {
   // Listen for selection clearing events
   eventbus.on("clearSelection", clearSelection);
 
-  // signal if/when items get played/updated/removed
-  _unsubscribeMediaEvents = api.subscribe_multi(
-    [
-      EventType.MEDIA_ITEM_UPDATED,
-      EventType.MEDIA_ITEM_DELETED,
-      EventType.MEDIA_ITEM_PLAYED,
-    ],
-    (evt: EventMessage) => {
-      if (evt.event == EventType.MEDIA_ITEM_DELETED) {
-        pagedItems.value = pagedItems.value.filter(
-          (i) => i.uri != evt.object_id,
-        );
-      } else if (evt.event == EventType.MEDIA_ITEM_UPDATED) {
-        // update item
-        const idx = pagedItems.value.findIndex((i) => i.uri == evt.object_id);
-        if (idx >= 0) {
-          pagedItems.value[idx] = keepOwnFavorite(
-            evt.data as MediaItemType,
-            pagedItems.value[idx],
-          );
-        }
-      } else if (evt.event == EventType.MEDIA_ITEM_PLAYED) {
-        // update item
-        const idx = pagedItems.value.findIndex((i) => i.uri == evt.object_id);
-        if (idx >= 0) {
-          const item = pagedItems.value[idx];
-          if (itemSupportsPlayLog(item)) {
-            const playData = evt.data as Record<string, unknown>;
-            item.fully_played = playData["fully_played"] as boolean;
-            item.resume_position_ms =
-              ((playData["seconds_played"] as number) ?? 0) * 1000;
-          }
-        }
-      }
-    },
-  );
-
-  // the user's own like or dislike, wherever they made it. A listing can hold
-  // the same item on more than one row (a playlist listing a track twice), and
-  // every one of them shows the state.
-  _unsubscribeFavorites = subscribeOwnFavorites((update) => {
-    for (const item of pagedItems.value) {
-      if (item.uri == update.uri) setFavoriteState(item, update.favorite);
-    }
-  });
+  // signal if/when items get played/updated/removed/liked
+  _unsubscribeUpdates = subscribeListingUpdates(() => pagedItems.value);
+  // a restored visit was kept current up to here, and is on its own from now on
+  if (restoredFromPrevState) store.prevState?.stopUpdates();
 });
 
 watch(
